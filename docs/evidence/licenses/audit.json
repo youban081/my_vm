@@ -1,0 +1,90 @@
+{
+  "notice_sha256": "ec293ecae10a55a9fa80b79723263abe8404924140b7c2f9c0a2ea7ac81217fa",
+  "notice_bytes": 463049,
+  "ubuntu_inputs": 110,
+  "cargo_inputs": 25,
+  "groups": 138,
+  "unique_texts": 150,
+  "source_archive_sha256": "ca984b1e5880379da1dc749383cf66b40a78d81b67ad8e5a5e827147fbd5519d",
+  "source_archive_bytes": 35969362,
+  "runtime_artifacts": [
+    {
+      "name": "vmlinuz-disk",
+      "relpath": "guest/minimal-linux/artifacts/vmlinuz-disk",
+      "bytes": 1102848,
+      "sha256": "d0cdd38495b117b06d70b8b066cb0ff5c8af9fe767e99969732c11bae1604226",
+      "matches_manifest": true
+    },
+    {
+      "name": "vmlinuz-net",
+      "relpath": "guest/minimal-linux/artifacts/vmlinuz-net",
+      "bytes": 1516544,
+      "sha256": "cb0ac999a2d21aac79fd6b0b5c77f7a1039cbd6f6a692f3076a2b03c2e4c316a",
+      "matches_manifest": true
+    },
+    {
+      "name": "analysis.cpio.xz",
+      "relpath": "guest/minimal-linux/artifacts/analysis.cpio.xz",
+      "bytes": 955832,
+      "sha256": "2a1f0d16076bd54742339a681565ec39f441d4c2795428db3ce07bfbdb2c02fb",
+      "matches_manifest": true
+    },
+    {
+      "name": "probe.sh",
+      "relpath": "guest/analysis/probe.sh",
+      "bytes": 199,
+      "sha256": "026f6e4f47bd7fb2a12eddb123ecfa7a4eac654501afc171316f5bfdb9ad9277",
+      "matches_manifest": true
+    },
+    {
+      "name": "vmlinuz-wine",
+      "relpath": "guest/minimal-linux/artifacts/vmlinuz-wine",
+      "bytes": 1373184,
+      "sha256": "d238dd89b8deb438a5a961d20f1b0c37d28d96684c78b169d8cc627548c27678",
+      "matches_manifest": true
+    },
+    {
+      "name": "wine.cpio.xz",
+      "relpath": "guest/minimal-linux/artifacts/wine.cpio.xz",
+      "bytes": 23748748,
+      "sha256": "19fbabd0d5b60cb85c58ec319c1ebea153602ba3b00f5aed4838ecdd8f56c1fa",
+      "matches_manifest": true
+    },
+    {
+      "name": "vmlinuz-wow",
+      "relpath": "guest/minimal-linux/artifacts/vmlinuz-wow",
+      "bytes": 1401856,
+      "sha256": "70db6a4c48d372fd7a862f26221487816bff069a3c861ae35f1606e2fef5d441",
+      "matches_manifest": true
+    },
+    {
+      "name": "wow.cpio.xz",
+      "relpath": "guest/minimal-linux/artifacts/wow.cpio.xz",
+      "bytes": 38015116,
+      "sha256": "542a9f4f884afb1ceff9f8acc6af8d5bb2e791ef19ad64bdb3946f06e5264d88",
+      "matches_manifest": true
+    },
+    {
+      "name": "vmlinuz-gui",
+      "relpath": "guest/minimal-linux/artifacts/vmlinuz-gui",
+      "bytes": 1328128,
+      "sha256": "664057e4721a932a35a9a355a12890171c355c514ed746e135e8c57c6d433be7",
+      "matches_manifest": true
+    },
+    {
+      "name": "gui.cpio.xz",
+      "relpath": "guest/minimal-linux/artifacts/gui.cpio.xz",
+      "bytes": 6830784,
+      "sha256": "185796190d197ee779cea6aa599ca2992c718d8df8863b36a41754342a5cc26e",
+      "matches_manifest": true
+    },
+    {
+      "name": "vmctl",
+      "relpath": "target/release/vmctl",
+      "bytes": 695496,
+      "sha256": "e54cf2ae3fd08406f6545d2343e91d9b62c6d7a9a98d3bf1ba19093f123ee28f",
+      "matches_manifest": true
+    }
+  ],
+  "distribution_approved": false
+}

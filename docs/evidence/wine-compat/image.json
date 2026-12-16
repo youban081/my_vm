@@ -1,0 +1,153 @@
+{
+  "kernel": [
+    "# CONFIG_INET is not set",
+    "# CONFIG_NETDEVICES is not set",
+    "# CONFIG_SWAP is not set",
+    "CONFIG_UNIX=y",
+    "CONFIG_PROC_PAGE_MONITOR=y",
+    "CONFIG_SECCOMP=y",
+    "CONFIG_SECCOMP_FILTER=y"
+  ],
+  "kernel_sha256": "d238dd89b8deb438a5a961d20f1b0c37d28d96684c78b169d8cc627548c27678",
+  "initrd_sha256": "19fbabd0d5b60cb85c58ec319c1ebea153602ba3b00f5aed4838ecdd8f56c1fa",
+  "wine_sqfs_sha256": "cf7b02c76936fb4d623f069a241b6f2c02ff038fd65c554dac275102a477f73f",
+  "guest_mib": 168,
+  "builtins": {
+    "user32.dll": {
+      "bytes": 1817172,
+      "resource_types": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        12,
+        14,
+        16
+      ]
+    },
+    "msvcp140.dll": {
+      "bytes": 880127,
+      "resource_types": [
+        16
+      ]
+    },
+    "ucrtbase.dll": {
+      "bytes": 866750,
+      "resource_types": [
+        16
+      ]
+    },
+    "msvcr120.dll": {
+      "bytes": 862848,
+      "resource_types": [
+        16
+      ]
+    },
+    "msvcp120.dll": {
+      "bytes": 862592,
+      "resource_types": []
+    },
+    "crypt32.dll": {
+      "bytes": 854093,
+      "resource_types": [
+        6,
+        16
+      ]
+    },
+    "winmm.dll": {
+      "bytes": 755410,
+      "resource_types": [
+        6,
+        10
+      ]
+    },
+    "ntdll.dll": {
+      "bytes": 692300,
+      "resource_types": [
+        16
+      ]
+    },
+    "msvcrt.dll": {
+      "bytes": 677886,
+      "resource_types": [
+        16
+      ]
+    },
+    "rpcrt4.dll": {
+      "bytes": 549127,
+      "resource_types": [
+        16
+      ]
+    },
+    "gdi32.dll": {
+      "bytes": 539029,
+      "resource_types": [
+        6,
+        16
+      ]
+    },
+    "wininet.dll": {
+      "bytes": 511669,
+      "resource_types": [
+        5,
+        6,
+        11,
+        16
+      ]
+    },
+    "dwrite.dll": {
+      "bytes": 491690,
+      "resource_types": []
+    },
+    "setupapi.dll": {
+      "bytes": 486860,
+      "resource_types": [
+        5,
+        6
+      ]
+    },
+    "kernel32.dll": {
+      "bytes": 449053,
+      "resource_types": [
+        16
+      ]
+    },
+    "dbghelp.dll": {
+      "bytes": 435540,
+      "resource_types": [
+        16
+      ]
+    },
+    "shlwapi.dll": {
+      "bytes": 340780,
+      "resource_types": [
+        5,
+        6,
+        16
+      ]
+    },
+    "combase.dll": {
+      "bytes": 329663,
+      "resource_types": []
+    },
+    "advapi32.dll": {
+      "bytes": 279134,
+      "resource_types": [
+        16
+      ]
+    },
+    "win32u.dll": {
+      "bytes": 242061,
+      "resource_types": []
+    }
+  },
+  "builtin_bytes": 12923784,
+  "locale_sha256": "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365",
+  "localedef_sha256": "b66c796f8a67e00c99127f619b28370b9c8cc2fce09f46432aa1fcce2485d871",
+  "locale_packages": [
+    "libc-bin\t2.43-2ubuntu2.8",
+    "locales\t2.43-2ubuntu2.8"
+  ]
+}

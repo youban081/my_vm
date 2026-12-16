@@ -1,0 +1,36 @@
+{
+  "packages": [
+    {
+      "suite": "resolute-updates",
+      "inrelease_sha256": "d06547389e9ad0e7e7213b31da46e647b92d4df03fd8005f31dfe04117a02d1b",
+      "packages_sha256": "eefc518d32ff56b8173101b684b33f9a6abec882a172d1e4e32d24dde4ea237d",
+      "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+      "signature_status": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID 1wbU2l0Io1B0fezFvZuYnf5PgQM 2026-12-14 1797211722\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-12-14 1797211722 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n",
+      "signature_log": "gpgv: Signature made Mon Dec 14 10:28:42 2026 KST\ngpgv:                using RSA key F6ECB3762474EDA9D21B7022871920D1991BC93C\ngpgv: Good signature from \"Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\"\n",
+      "package": "linux-image-7.0.0-48-generic",
+      "version": "7.0.0-48.48",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-signed/linux-image-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "sha256": "2dbea377706d1344c0bd9e98d094356e9698311bdc4d7b0aa457b42417e7d109",
+      "member": "./boot/vmlinuz-7.0.0-48-generic",
+      "member_sha256": "f913bd9c704ac8a5fc7f06603d8edc5f93714e9ebadade2a846c4cb0beb410a3"
+    },
+    {
+      "suite": "resolute",
+      "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+      "packages_sha256": "92eb335c0ed27983d41a5a0efdf0edce3e67bfa34e8e987af9df260ca72d9bf9",
+      "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+      "signature_status": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID u7N3KdZlUUFKlEUkoinMi3cQWWU 2026-04-23 1776964050\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-04-23 1776964050 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n",
+      "signature_log": "gpgv: Signature made Fri Apr 24 02:07:30 2026 KST\ngpgv:                using RSA key F6ECB3762474EDA9D21B7022871920D1991BC93C\ngpgv: Good signature from \"Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\"\n",
+      "package": "busybox-static",
+      "version": "1:1.37.0-7ubuntu1",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/busybox/busybox-static_1.37.0-7ubuntu1_amd64.deb",
+      "sha256": "fd605342f62268753076aa7d9321ff098b36ba53e47434145a9aedc28fd141a4",
+      "member": "./usr/bin/busybox",
+      "member_sha256": "df12634c17fcdca839ae5dc47d7627b7558511f7645de7c99ccf097a0f28ed5b"
+    }
+  ],
+  "fixtures": {
+    "vmlinuz": "f913bd9c704ac8a5fc7f06603d8edc5f93714e9ebadade2a846c4cb0beb410a3",
+    "initramfs.cpio": "0ed0d626412792f5e9ead337d74913a8816cd89304d3edb138226cfb48bacff0"
+  }
+}

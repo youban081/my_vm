@@ -1,0 +1,61 @@
+{
+  "index": {
+    "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+    "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+    "sources_sha256": "9c732321580ae2824f7d8cb936e12cca435a60a252d0654b8cc2a0011dc82903",
+    "size": 13374880,
+    "url": "https://archive.ubuntu.com/ubuntu/dists/resolute/universe/source/Sources.xz"
+  },
+  "packages": [
+    {
+      "source": "libz-mingw-w64",
+      "version": "1.3.1+dfsg-2",
+      "binaries": [
+        "libz-mingw-w64"
+      ],
+      "files": [
+        {
+          "path": "pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg-2.dsc",
+          "size": 2058,
+          "sha256": "a4b0f57b0c3095983c0a9af90c481ac161deaeea6044989eb395935bb2ac958a"
+        },
+        {
+          "path": "pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg.orig.tar.xz",
+          "size": 1186380,
+          "sha256": "eecc9342dbeeb7353a9c3c397cc13222cd94360eec7a517e99278b6e6b931c1f"
+        },
+        {
+          "path": "pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg-2.debian.tar.xz",
+          "size": 5716,
+          "sha256": "dd9e57b3e173dbfc9cfe36402da2ce4fc058fb1a80e429ba24a5d6b405c78800"
+        }
+      ]
+    },
+    {
+      "source": "wine",
+      "version": "10.0~repack-12ubuntu1",
+      "binaries": [
+        "libwine",
+        "wine-common",
+        "wine64"
+      ],
+      "files": [
+        {
+          "path": "pool/universe/w/wine/wine_10.0~repack.orig.tar.xz",
+          "size": 28513816,
+          "sha256": "e87ff2971c9b2e79fc63341f044d7513e66f3c3782b49609746428caa87c6ee6"
+        },
+        {
+          "path": "pool/universe/w/wine/wine_10.0~repack-12ubuntu1.debian.tar.xz",
+          "size": 6214224,
+          "sha256": "7f1504f1dc5b7ad41eb1b426384c7580f2271810d73d4cc1c200ea05c418dc5d"
+        },
+        {
+          "path": "pool/universe/w/wine/wine_10.0~repack-12ubuntu1.dsc",
+          "size": 3675,
+          "sha256": "51fe140b958b102827ea81b58eb59efed690bbda53f7969865f0c39e57786910"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+[package]
+name = "vmctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+vm-core = { path = "../vm-core" }
+backend-kvm = { path = "../backend-kvm" }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+session-manager = { path = "../session-manager" }
+host-security = { path = "../host-security" }
+
+[lints]
+workspace = true

@@ -1,0 +1,2 @@
+pub const WINE_KERNEL_SHA256: &str = "d238dd89b8deb438a5a961d20f1b0c37d28d96684c78b169d8cc627548c27678";
+pub const WINE_INITRD_SHA256: &str = "19fbabd0d5b60cb85c58ec319c1ebea153602ba3b00f5aed4838ecdd8f56c1fa";

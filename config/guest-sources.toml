@@ -1,0 +1,21 @@
+schema_version = 1
+archive = "https://archive.ubuntu.com/ubuntu/"
+archive_key_fingerprint = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+
+[[packages]]
+name = "linux-image-7.0.0-48-generic"
+version = "7.0.0-48.48"
+suite = "resolute-updates"
+filename = "pool/main/l/linux-signed/linux-image-7.0.0-48-generic_7.0.0-48.48_amd64.deb"
+sha256 = "2dbea377706d1344c0bd9e98d094356e9698311bdc4d7b0aa457b42417e7d109"
+member = "./boot/vmlinuz-7.0.0-48-generic"
+output = "vmlinuz"
+
+[[packages]]
+name = "busybox-static"
+version = "1:1.37.0-7ubuntu1"
+suite = "resolute"
+filename = "pool/main/b/busybox/busybox-static_1.37.0-7ubuntu1_amd64.deb"
+sha256 = "fd605342f62268753076aa7d9321ff098b36ba53e47434145a9aedc28fd141a4"
+member = "./bin/busybox"
+output = "busybox"

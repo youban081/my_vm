@@ -1,0 +1,24 @@
+# Development baseline, not runtime authorization or an OS isolation policy.
+schema_version = 1
+
+[host]
+os_id = "ubuntu"
+version_id = "26.04"
+architecture = "x86_64"
+kvm_api_version = 12
+minimum_memory_mib = 8192
+minimum_disk_free_gib = 16
+minimum_logical_cpus = 2
+
+[tools]
+rustc = "1.100.1"
+cargo = "1.100.1"
+python = "3.14.4"
+uv = "0.13.15"
+
+[native]
+# Syntax probes only; no native production module exists yet.
+compiler_version = "15.2.0"
+c_standard = "c23"
+cpp_standard = "c++23"
+cmake_required = false

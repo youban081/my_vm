@@ -1,0 +1,203 @@
+{
+  "kernel": [
+    "# CONFIG_INET is not set",
+    "# CONFIG_NETDEVICES is not set",
+    "# CONFIG_SWAP is not set",
+    "CONFIG_UNIX=y",
+    "CONFIG_PROC_PAGE_MONITOR=y",
+    "CONFIG_IA32_EMULATION=y",
+    "# CONFIG_MODIFY_LDT_SYSCALL is not set",
+    "CONFIG_SECCOMP=y",
+    "CONFIG_SECCOMP_FILTER=y"
+  ],
+  "kernel_sha256": "70db6a4c48d372fd7a862f26221487816bff069a3c861ae35f1606e2fef5d441",
+  "initrd_sha256": "542a9f4f884afb1ceff9f8acc6af8d5bb2e791ef19ad64bdb3946f06e5264d88",
+  "wow_sqfs_sha256": "5365c5bdfda6c4ef6ca968a00b76060b508911719ee9cbeacd6c106cfa94d527",
+  "base_wine_sqfs_sha256": "cf7b02c76936fb4d623f069a241b6f2c02ff038fd65c554dac275102a477f73f",
+  "guest_mib": 384,
+  "bridges": [
+    "wow64.dll",
+    "wow64cpu.dll",
+    "wow64win.dll"
+  ],
+  "builtins32": {
+    "advapi32.dll": {
+      "bytes": 276048,
+      "resource_types": [
+        16
+      ]
+    },
+    "combase.dll": {
+      "bytes": 326022,
+      "resource_types": []
+    },
+    "crypt32.dll": {
+      "bytes": 866813,
+      "resource_types": [
+        6,
+        16
+      ]
+    },
+    "dbghelp.dll": {
+      "bytes": 456267,
+      "resource_types": [
+        16
+      ]
+    },
+    "dwrite.dll": {
+      "bytes": 508583,
+      "resource_types": []
+    },
+    "gdi32.dll": {
+      "bytes": 568507,
+      "resource_types": [
+        6,
+        16
+      ]
+    },
+    "imm32.dll": {
+      "bytes": 124390,
+      "resource_types": [
+        16
+      ]
+    },
+    "iphlpapi.dll": {
+      "bytes": 167070,
+      "resource_types": [
+        16
+      ]
+    },
+    "jsproxy.dll": {
+      "bytes": 104988,
+      "resource_types": [
+        40
+      ]
+    },
+    "kernel32.dll": {
+      "bytes": 452345,
+      "resource_types": [
+        16
+      ]
+    },
+    "mpr.dll": {
+      "bytes": 126073,
+      "resource_types": [
+        5,
+        6,
+        16
+      ]
+    },
+    "msacm32.dll": {
+      "bytes": 138455,
+      "resource_types": [
+        5
+      ]
+    },
+    "msvcp120.dll": {
+      "bytes": 903719,
+      "resource_types": []
+    },
+    "msvcp140.dll": {
+      "bytes": 925365,
+      "resource_types": [
+        16
+      ]
+    },
+    "msvcr120.dll": {
+      "bytes": 949191,
+      "resource_types": [
+        16
+      ]
+    },
+    "msvcrt.dll": {
+      "bytes": 747812,
+      "resource_types": [
+        16
+      ]
+    },
+    "ntdll.dll": {
+      "bytes": 729164,
+      "resource_types": [
+        16
+      ]
+    },
+    "rpcrt4.dll": {
+      "bytes": 561708,
+      "resource_types": [
+        16
+      ]
+    },
+    "sechost.dll": {
+      "bytes": 122635,
+      "resource_types": []
+    },
+    "secur32.dll": {
+      "bytes": 130496,
+      "resource_types": []
+    },
+    "setupapi.dll": {
+      "bytes": 487371,
+      "resource_types": [
+        5,
+        6
+      ]
+    },
+    "shlwapi.dll": {
+      "bytes": 325706,
+      "resource_types": [
+        5,
+        6,
+        16
+      ]
+    },
+    "ucrtbase.dll": {
+      "bytes": 940728,
+      "resource_types": [
+        16
+      ]
+    },
+    "user32.dll": {
+      "bytes": 1863985,
+      "resource_types": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        12,
+        14,
+        16
+      ]
+    },
+    "win32u.dll": {
+      "bytes": 225696,
+      "resource_types": []
+    },
+    "wininet.dll": {
+      "bytes": 528586,
+      "resource_types": [
+        5,
+        6,
+        11,
+        16
+      ]
+    },
+    "winmm.dll": {
+      "bytes": 768136,
+      "resource_types": [
+        6,
+        10
+      ]
+    },
+    "wintrust.dll": {
+      "bytes": 165212,
+      "resource_types": [
+        16
+      ]
+    }
+  },
+  "builtin32_bytes": 14491071,
+  "locale_sha256": "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365",
+  "localedef_sha256": "b66c796f8a67e00c99127f619b28370b9c8cc2fce09f46432aa1fcce2485d871"
+}

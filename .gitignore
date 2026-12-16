@@ -1,0 +1,56 @@
+/target/
+/.tools/
+/.venv/
+/.cache/
+__pycache__/
+/guest/minimal-linux/artifacts/
+/.state/
+
+# Local credentials, tooling, and private working files
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+*.log
+*.py[cod]
+/.codex/
+/.aws/
+/.agents/
+/AGENTS.md
+
+# Guest images, exports, and local source archives
+*.qcow2
+*.img
+*.cow
+*.iso
+*.sqfs
+*.vmdk
+*.vhd*
+*.exe
+*.dll
+*.zip
+!/licenses/THIRD_PARTY.zip
+
+# Keep local plans, machine-specific reports, and test captures private.
+# Only the public guide and build/test inputs below belong in the repository.
+/docs/*
+!/docs/BUILD.md
+!/docs/evidence/
+/docs/evidence/*
+!/docs/evidence/stage2-guest-provenance.json
+!/docs/evidence/licenses/
+/docs/evidence/licenses/*
+!/docs/evidence/licenses/audit.json
+!/docs/evidence/licenses/sources.json
+!/docs/evidence/wine/
+/docs/evidence/wine/*
+!/docs/evidence/wine/cache.json
+!/docs/evidence/wine-compat/
+/docs/evidence/wine-compat/*
+!/docs/evidence/wine-compat/image.json
+!/docs/evidence/wow/
+/docs/evidence/wow/*
+!/docs/evidence/wow/image.json

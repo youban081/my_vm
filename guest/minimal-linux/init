@@ -1,0 +1,9 @@
+#!/bin/busybox sh
+set -eu
+/bin/busybox mount -t proc proc /proc
+echo 'VM_STAGE2_LINUX_BOOT_OK'
+/bin/busybox uname -sr
+test -r /proc/meminfo
+/bin/busybox head -n 3 /proc/meminfo
+echo 'VM_STAGE2_BUSYBOX_OK'
+/bin/busybox reboot -f

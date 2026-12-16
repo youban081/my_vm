@@ -1,0 +1,30 @@
+[
+  {
+    "name": "flex",
+    "version": "2.6.4-8.2build2",
+    "suite": "resolute",
+    "filename": "pool/main/f/flex/flex_2.6.4-8.2build2_amd64.deb",
+    "sha256": "622d3959e0424ca276a01946a44a30c327d4bd6963f96b070b94e9b80b541bb8"
+  },
+  {
+    "name": "bison",
+    "version": "2:3.8.2+dfsg-1ubuntu0.26.04.1",
+    "suite": "resolute-updates",
+    "filename": "pool/main/b/bison/bison_3.8.2+dfsg-1ubuntu0.26.04.1_amd64.deb",
+    "sha256": "df3c66f15d5736094da21d45506c81027091c5a28f7b8f358bbef616a261a530"
+  },
+  {
+    "name": "m4",
+    "version": "1.4.21-1",
+    "suite": "resolute",
+    "filename": "pool/main/m/m4/m4_1.4.21-1_amd64.deb",
+    "sha256": "1890e37e38fd64bc10630e508f4a013a76bddbe05be2ed89e68df28463712b55"
+  },
+  {
+    "name": "libelf-dev",
+    "version": "0.194-4",
+    "suite": "resolute",
+    "filename": "pool/main/e/elfutils/libelf-dev_0.194-4_amd64.deb",
+    "sha256": "5a67bec4ff050ae031206f05e4d6ea79aa15b1d1dbd503bdac955966aa7a8699"
+  }
+]

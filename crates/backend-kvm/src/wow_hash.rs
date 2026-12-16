@@ -1,0 +1,2 @@
+pub const WOW_KERNEL_SHA256: &str = "70db6a4c48d372fd7a862f26221487816bff069a3c861ae35f1606e2fef5d441";
+pub const WOW_INITRD_SHA256: &str = "542a9f4f884afb1ceff9f8acc6af8d5bb2e791ef19ad64bdb3946f06e5264d88";

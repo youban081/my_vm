@@ -1,0 +1,27 @@
+{
+  "kernel_sha256": "d0cdd38495b117b06d70b8b066cb0ff5c8af9fe767e99969732c11bae1604226",
+  "net_kernel_sha256": "cb0ac999a2d21aac79fd6b0b5c77f7a1039cbd6f6a692f3076a2b03c2e4c316a",
+  "initrd_sha256": "2a1f0d16076bd54742339a681565ec39f441d4c2795428db3ce07bfbdb2c02fb",
+  "initrd_bytes": 955832,
+  "kernel_bytes": 1102848,
+  "net_kernel_bytes": 1516544,
+  "guest_mib": 18,
+  "net_guest_mib": 24,
+  "probe_bytes": 199,
+  "probe_sha256": "026f6e4f47bd7fb2a12eddb123ecfa7a4eac654501afc171316f5bfdb9ad9277",
+  "init_sha256": "9cda9caf51cc79fc6b50be3b5ff08bca82c3831f91d59095eb0ae8449269c3a6",
+  "flags": [
+    "-std=c23",
+    "-Os",
+    "-s",
+    "-fstack-protector-strong",
+    "-D_FORTIFY_SOURCE=3",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wformat=2",
+    "-Wl,-z,relro,-z,now,--build-id=none"
+  ]
+}

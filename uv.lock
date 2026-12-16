@@ -1,0 +1,8 @@
+version = 1
+revision = 5
+requires-python = "==3.14.4"
+
+[[package]]
+name = "analysis-vm-tools"
+version = "0.1.0"
+source = { virtual = "." }

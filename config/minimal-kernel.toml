@@ -1,0 +1,6 @@
+version = "6.18.68"
+archive = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.68.tar.xz"
+signature = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.68.tar.sign"
+sha256 = "9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b"
+allowed_signers = ["647F28654894E3BD457199BE38DBBDC86092693E", "E27E5D8A3403A2EF66873BBCDEA66FF797772CDC"]
+key_emails = ["gregkh@kernel.org", "sashal@kernel.org"]

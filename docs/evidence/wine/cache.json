@@ -1,0 +1,9 @@
+{
+  "reclaimed_bytes": 1206622715,
+  "retained_test_imports": {
+    "advapi32.dll": "43f5c8dbe41f52f8f700145ae377c28c23b6c6bbeda862dcb2bb2a9da3d67187",
+    "kernel32.dll": "6820aa4611c2aab711c96c778df0db661d8c455dadb62001ab251435036e0b46",
+    "user32.dll": "17f0b58599662b92d799e73f15c9c19305fb35a40ff7a12df96a539897786dd5",
+    "ws2_32.dll": "06d7805a45db75d028535dae38522f5400efc67055afbcacf6ff751fe3da945e"
+  }
+}

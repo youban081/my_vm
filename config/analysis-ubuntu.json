@@ -1,0 +1,26 @@
+[
+  {
+    "name": "base-files",
+    "version": "14ubuntu6.3",
+    "suite": "resolute-updates",
+    "filename": "pool/main/b/base-files/base-files_14ubuntu6.3_amd64.deb",
+    "sha256": "2dbda984e7036988cb7e1051c88884188056bd190422b720bd5039036a8cdacb",
+    "size": 74706
+  },
+  {
+    "name": "dash",
+    "version": "0.5.12-12ubuntu3",
+    "suite": "resolute",
+    "filename": "pool/main/d/dash/dash_0.5.12-12ubuntu3_amd64.deb",
+    "sha256": "563091a9b615a5a59951c2cc4478163d099df366a051113e8ce5bb2baab7f0c8",
+    "size": 96008
+  },
+  {
+    "name": "libc6",
+    "version": "2.43-2ubuntu2.8",
+    "suite": "resolute-updates",
+    "filename": "pool/main/g/glibc/libc6_2.43-2ubuntu2.8_amd64.deb",
+    "sha256": "1e4e2e2194a5fb6261d733097117a9df7437211d14bbe05c573c1047ce2b549e",
+    "size": 2104972
+  }
+]

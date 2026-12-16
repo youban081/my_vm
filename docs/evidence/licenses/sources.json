@@ -1,0 +1,28 @@
+{
+  "archive": {
+    "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+    "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+    "sources_sha256": "9c732321580ae2824f7d8cb936e12cca435a60a252d0654b8cc2a0011dc82903",
+    "size": 13374880,
+    "url": "https://archive.ubuntu.com/ubuntu/dists/resolute/universe/source/Sources.xz"
+  },
+  "signatures": [
+    {
+      "package": "libz-mingw-w64",
+      "fingerprint": "9CF557FE13CB90CA2AEF1D2080D302F5886D839C",
+      "status": "[GNUPG:] VALIDSIG 9CF557FE13CB90CA2AEF1D2080D302F5886D839C 2025-01-24 1737747750 0 4 0 1 10 01 79D9C58C50D6B5AA65D530C1759778A9A36B494F",
+      "key_url": "https://archive.ubuntu.com/ubuntu/pool/universe/d/debian-keyring/debian-keyring_2026.03.25_all.deb",
+      "key_sha256": "6cb97b5c0c7e81ed6b0e9ccf1a988973b080c8d745e34a678a2959a19803f3a3"
+    },
+    {
+      "package": "wine",
+      "fingerprint": "883FEC247A03BE63B70FD5F920FB053CAF9559CF",
+      "status": "[GNUPG:] VALIDSIG 883FEC247A03BE63B70FD5F920FB053CAF9559CF 2026-03-25 1774448369 0 4 0 1 10 01 883FEC247A03BE63B70FD5F920FB053CAF9559CF",
+      "key_url": "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x883FEC247A03BE63B70FD5F920FB053CAF9559CF",
+      "key_sha256": "2aaf1109d70724d227ff067d649fd0e03ee43d578fdaa9c1735ab803e3f3eed4"
+    }
+  ],
+  "lock_sha256": "51c71052e77219042e3a791832946528e47c6eef4edc5ecd731e90f64a953c6f",
+  "debian_keyring_sha256": "9ee111802aae599e6cf243df45906f69c53a563de231aabc4d3945b445007c58",
+  "files": 6
+}

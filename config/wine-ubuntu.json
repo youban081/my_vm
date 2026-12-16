@@ -1,0 +1,34 @@
+[
+  {
+    "Package": "wine64",
+    "Version": "10.0~repack-12ubuntu1",
+    "Filename": "pool/universe/w/wine/wine64_10.0~repack-12ubuntu1_amd64.deb",
+    "SHA256": "c3e8b68877ff154964687f41c91c1c69ad511408058b8b430a7c0e250c84c773",
+    "Size": "282230",
+    "suite": "resolute"
+  },
+  {
+    "Package": "wine-common",
+    "Version": "10.0~repack-12ubuntu1",
+    "Filename": "pool/universe/w/wine/wine-common_10.0~repack-12ubuntu1_all.deb",
+    "SHA256": "7033c15ca540427e9ea3936c1e6e34e4fcda904e7b5066ba66983ab7d36120c2",
+    "Size": "1866768",
+    "suite": "resolute"
+  },
+  {
+    "Package": "libz-mingw-w64",
+    "Version": "1.3.1+dfsg-2",
+    "Filename": "pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg-2_all.deb",
+    "SHA256": "7a22b145bbe7b89aeff075f96989d781bdc498884f1d603acdf001d7b69117b7",
+    "Size": "139832",
+    "suite": "resolute"
+  },
+  {
+    "Package": "libwine",
+    "Version": "10.0~repack-12ubuntu1",
+    "Filename": "pool/universe/w/wine/libwine_10.0~repack-12ubuntu1_amd64.deb",
+    "SHA256": "5fa58f821aac76ecb538051c98e67adbdf05e570d8a0985e79803592b8c720de",
+    "Size": "205891274",
+    "suite": "resolute"
+  }
+]
