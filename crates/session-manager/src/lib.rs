@@ -6,6 +6,8 @@ use host_security::{
 };
 mod disk;
 mod display;
+mod download_profile;
+pub use download_profile::check_download_profile;
 // Retain historical firewall tests. No gateway or tunnel receiver in production.
 #[cfg(test)]
 #[allow(dead_code)]
@@ -72,7 +74,7 @@ impl Case {
         match s {
             "linux" => Ok(Self::Linux),
             "analysis" | "display" | "file" | "app" => Ok(Self::Analysis),
-            "sim" => Ok(Self::MockNet),
+            "sim" | "fetch-sim" | "fetch-vpn" => Ok(Self::MockNet),
             "gui" => Ok(Self::Gui),
             "wine" => Ok(Self::Wine),
             "wow" => Ok(Self::Wow),
@@ -797,7 +799,7 @@ pub fn watchdog(mode: &str, id: &str) -> Result<()> {
             "gui" => BrokerMode::Gui,
             "wine" => BrokerMode::Wine,
             "wow" => BrokerMode::Wow,
-            "file" | "app" | "sim" => BrokerMode::File,
+            "file" | "app" | "sim" | "fetch-sim" | "fetch-vpn" => BrokerMode::File,
             _ => BrokerMode::Fixture,
         };
         let report = broker(&diagnostics, broker_mode)?;
@@ -1016,7 +1018,7 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
         }
         if completed {
             if let Some(d) = &mut disk {
-                d.verify(&mut store)?;
+                d.verify(&mut store, mode)?;
             }
             Ok(())
         } else {
@@ -1024,6 +1026,12 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
         }
     })();
     drop(lease);
+    // The mock download cannot leave the controller before cleanup succeeds.
+    let pending = if mode == "fetch-sim" && outcome.is_ok() {
+        disk.take().and_then(disk::Disk::into_sample)
+    } else {
+        None
+    };
     drop(disk);
     if watcher.try_wait().ok().flatten().is_none() {
         let _ = security::signal_process(watcher.id(), libc::SIGKILL);
@@ -1040,6 +1048,9 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
         return Err("worker or helper release unconfirmed; session quarantined".into());
     }
     store.finish()?;
+    if outcome.is_ok() && mode == "fetch-sim" {
+        pending.ok_or("missing download")?.release_download()?;
+    }
     println!(
         "SESSION disposed: key wiped, encrypted overlay retired, worker cgroup empty; case={}",
         case.name()

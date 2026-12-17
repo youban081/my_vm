@@ -25,6 +25,7 @@ pub(super) struct Disk {
     profiled: bool,
     code_cursor: usize,
     net_frames: u32,
+    release_pending: bool,
     gui: Option<display::GuiConsole>,
 }
 
@@ -47,7 +48,10 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
             Ok(())
         });
     }
-    let (sample, identity) = if matches!(mode, "file" | "app" | "sim" | "gui" | "wine" | "wow") {
+    let (sample, identity) = if matches!(mode, "fetch-sim" | "fetch-vpn") {
+        let (s, id) = intake::Sample::receive_fetch_demo(mode == "fetch-vpn")?;
+        (Some(s), id)
+    } else if matches!(mode, "file" | "app" | "sim" | "gui" | "wine" | "wow") {
         let (s, id) = intake::Sample::receive(
             matches!(mode, "app" | "gui" | "wine" | "wow"),
             matches!(mode, "gui" | "wine" | "wow"),
@@ -58,7 +62,7 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
     } else {
         (None, intake::Identity::random()?)
     };
-    let netsim = if mode == "sim" {
+    let netsim = if matches!(mode, "sim" | "fetch-sim" | "fetch-vpn") {
         Some(netsim::NetSimClient::spawn(parent, id)?)
     } else {
         None
@@ -82,6 +86,7 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
         profiled: false,
         code_cursor: 0,
         net_frames: 0,
+        release_pending: mode == "fetch-vpn",
         gui: (matches!(mode, "gui" | "wine" | "wow")).then(display::GuiConsole::new),
         reads: 0,
         writes: 0,
@@ -191,6 +196,10 @@ impl Disk {
                 return Err("network frame quota exceeded".into());
             }
             self.net_frames += 1;
+            if self.release_pending && frame.ends_with(netsim::RELEASE_GET) {
+                self.release_pending = false;
+                sim.provide_release(&intake::request_release()?)?;
+            }
             let reply = sim.exchange(frame)?;
             self.socket.send(&reply).map_err(|e| e.to_string())?;
             self.packet.wipe();
@@ -310,7 +319,11 @@ impl Disk {
         self.packet.wipe();
         Ok(())
     }
-    pub(super) fn verify(&mut self, store: &mut CowSession<'_>) -> Result<()> {
+    pub(super) fn into_sample(self) -> Option<intake::Sample> {
+        self.sample
+    }
+
+    pub(super) fn verify(&mut self, store: &mut CowSession<'_>, mode: &str) -> Result<()> {
         if self.sample.is_none() {
             self.console.verify()?;
         }
@@ -330,6 +343,11 @@ impl Disk {
         }
         if let Some(sim) = self.netsim.take() {
             let stats = sim.finish()?;
+            if matches!(mode, "fetch-sim" | "fetch-vpn")
+                && (stats.dns == 0 || stats.http != 1 || stats.flood)
+            {
+                return Err("mock download traffic mismatch".into());
+            }
             println!(
                 "NETSIM verified: tx={} rx={} dns={} http={} icmp={} arp={} blocked_ext={} blocked_v6={} dropped={} flood={} peak_bytes={}",
                 stats.tx,
@@ -349,7 +367,17 @@ impl Disk {
             if !self.profiled {
                 return Err("missing profile query".into());
             }
-            s.confirm()?;
+            if mode == "fetch-vpn" {
+                if self.release_pending {
+                    return Err("download was not requested".into());
+                }
+                s.verify_receipt()?;
+            } else if mode == "fetch-sim" {
+                s.check_fetch_demo()?;
+            } else {
+                s.send_result()?;
+            }
+            s.report_input();
             println!(
                 "FILE disk: reads={} writes={} blocks={} id=1",
                 self.reads,

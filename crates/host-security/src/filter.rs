@@ -138,6 +138,26 @@ pub fn lock_worker(vcpu: RawFd, vm: RawFd, kvm: RawFd) -> Result<()> {
     probes()
 }
 
+pub(crate) fn lock_relay() -> Result<()> {
+    let mut filters = net_sim_program();
+    filters.pop(); // replace the terminal deny after adding relay-only rules
+    allow_rule(
+        &mut filters,
+        &[(0, libc::SYS_poll as u32, false), (24, 2, false)],
+    );
+    allow_rule(
+        &mut filters,
+        &[(0, libc::SYS_read as u32, false), (16, 1, false)],
+    );
+    filters.push(instruction(0x06, 0, 0, DENY));
+    install(&filters)?;
+    // SAFETY: negative probe takes only scalar arguments.
+    if !denied(unsafe { libc::syscall(libc::SYS_socket, libc::AF_INET, libc::SOCK_DGRAM, 0) }) {
+        return Err("relay socket policy".into());
+    }
+    Ok(())
+}
+
 fn net_sim_program() -> Vec<libc::sock_filter> {
     let mut filters = vec![
         instruction(0x20, 0, 0, 4),

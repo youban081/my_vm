@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +25,64 @@ RESULT = re.compile(r'\[fuzz-long\] target=(\w+) seed=(0x[0-9a-f]+) iters=(\d+) 
 def record(event, **fields):
     print(json.dumps(dict(utc=datetime.now(timezone.utc).isoformat(), event=event, **fields)),
           flush=True)
+
+
+class Interrupted(Exception):
+    """A stop request (host shutdown, service stop, Ctrl-C) ended the run early."""
+
+
+def _stop(signum, _frame):
+    raise Interrupted(signal.Signals(signum).name)
+
+
+def verdict(lines):
+    """Classify a JSONL soak log. Only a final `complete` matching `start` passes."""
+    start = None
+    done = 0
+    total = 0
+    terminal = None
+    for raw in lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            return dict(status='invalid', reason='malformed line')
+        if not isinstance(obj, dict):
+            return dict(status='invalid', reason='malformed line')
+        event = obj.get('event')
+        if terminal is not None:
+            return dict(status='invalid', reason='record after terminal event')
+        if event == 'start':
+            if start is not None:
+                return dict(status='invalid', reason='duplicate start')
+            start = obj
+        elif start is None:
+            return dict(status='invalid', reason='record before start')
+        elif event == 'round_complete':
+            if obj.get('round') != done + 1:
+                return dict(status='invalid', reason='round out of order')
+            done = obj['round']
+            total = int(obj.get('cumulative_iterations', 0))
+        elif event in ('complete', 'failed', 'interrupted'):
+            terminal = obj
+    if start is None:
+        return dict(status='invalid', reason='missing start')
+    target = int(start.get('rounds', 0))
+    out = dict(rounds_target=target, rounds_completed=done, iterations=total,
+               started_utc=start.get('utc'))
+    if terminal is None:
+        out['status'] = 'incomplete'
+    elif terminal['event'] == 'complete':
+        ok = done == target and terminal.get('rounds') == target \
+            and terminal.get('iterations') == total and target > 0
+        out['status'] = 'complete' if ok else 'invalid'
+    else:
+        out['status'] = terminal['event']
+    if terminal is not None:
+        out['ended_utc'] = terminal.get('utc')
+    return out
 
 
 def prepare(stack):
@@ -89,9 +149,23 @@ def run(rounds, seconds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--day', action='store_true', help='288 rounds of 300 seconds')
+    parser.add_argument('--verdict', metavar='LOG', type=Path,
+                        help='classify an existing JSONL log and exit (0 only if complete)')
     args = parser.parse_args()
+    if args.verdict:
+        with args.verdict.open(encoding='utf-8') as f:
+            result = verdict(f)
+        print(json.dumps(result, ensure_ascii=False))
+        sys.exit(0 if result['status'] == 'complete' else 1)
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGHUP, _stop)
     try:
         run(288, 300) if args.day else run(1, 10)
+    except Interrupted as exc:
+        # Leave an explicit terminal record so a stopped run is never read as in progress.
+        record('interrupted', signal=str(exc))
+        sys.exit(130)
     except Exception as exc:
         record('failed', error=str(exc))
         raise

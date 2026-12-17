@@ -11,6 +11,7 @@ const MAX_TX_FRAMES: u32 = 128;
 const MAX_TX_BYTES: u32 = 131_072;
 pub(super) const MAX_REPLY_BATCH: usize = 1 + 2 * (2 + MAX_ETH);
 pub(super) const GW_MAC: [u8; 6] = [0x02, 0x56, 0x4d, 0x00, 0x00, 0x01];
+pub(super) const RELEASE_GET: &[u8] = b"GET /release HTTP/1.0\r\nHost: example.test\r\n\r\n";
 const HTTP_RESPONSE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\nMY_VM_MOCK_HTTP_OK\n";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct Engine {
     http_ip: [u8; 4],
     tx_bytes: u32,
     flows: [TcpFlow; 8],
+    release: Option<[u8; 98]>,
     pub stats: NetStats,
 }
 
@@ -145,6 +147,7 @@ impl Engine {
             http_ip: [198, 18, octet, 10],
             tx_bytes: 0,
             flows: [TcpFlow::default(); 8],
+            release: None,
             stats: NetStats::default(),
         }
     }
@@ -443,8 +446,19 @@ impl Engine {
             }
             self.stats.http += 1;
             flow.responded = true;
-            let body = if payload.starts_with(b"HEAD ") {
+            let mut response = [0u8; 156];
+            let body = if payload == RELEASE_GET {
+                let Some(asset) = self.release.take() else {
+                    return Vec::new();
+                };
+                let header = b"HTTP/1.0 200 OK\r\nContent-Length: 98\r\nConnection: close\r\n\r\n";
+                response[..header.len()].copy_from_slice(header);
+                response[header.len()..header.len() + 98].copy_from_slice(&asset);
+                &response[..header.len() + 98]
+            } else if payload.starts_with(b"HEAD ") {
                 &HTTP_RESPONSE[..HTTP_RESPONSE.len() - 19]
+            } else if payload == b"GET /handoff HTTP/1.0\r\nHost: example.test\r\n\r\n" {
+                b"HTTP/1.0 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n#!/bin/sh\nexit 23\n"
             } else {
                 HTTP_RESPONSE
             };
@@ -523,6 +537,19 @@ pub fn netsim_main(mac_hex: &str) -> Result<()> {
         let len = n as usize;
         if len == 1 && buf[0] == b'Q' {
             break;
+        }
+        // Guest Ethernet frames have at least 14 bytes. Only the controller
+        // can send this one-byte control message on the private socket.
+        if len == 1 && buf[0] == b'V' {
+            let mut asset = [0; 99];
+            // SAFETY: the entire fixed buffer is writable.
+            if unsafe { libc::read(0, asset.as_mut_ptr().cast(), asset.len()) } != 98
+                || engine.release.is_some()
+            {
+                return Err("invalid asset delivery".into());
+            }
+            engine.release = Some(asset[..98].try_into().unwrap());
+            continue;
         }
         let replies = engine.process(&buf[..len]);
         let batch = encode_batch(&replies);
@@ -759,6 +786,15 @@ impl NetSimClient {
 
     pub(super) fn mac(&self) -> &[u8; 6] {
         &self.mac
+    }
+
+    pub(super) fn provide_release(&self, body: &[u8; 98]) -> Result<()> {
+        for msg in [b"V".as_slice(), body.as_slice()] {
+            if self.socket.send(msg).map_err(|_| "asset channel closed")? != msg.len() {
+                return Err("short asset delivery".into());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn exchange(&self, frame: &[u8]) -> Result<Vec<u8>> {

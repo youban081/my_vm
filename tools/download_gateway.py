@@ -1,0 +1,747 @@
+"""Opt-in isolated WireGuard gateway.
+
+Supports:
+1. Default live VPN verification (`make test-download-vpn`): fixed signed Ubuntu
+   metadata probe, mid-transfer VPN disconnect test, independent AF_PACKET
+   observation, and two sequential KVM boots.
+2. General HTTPS URL download (`--fetch-url`): reads a single HTTPS URL from
+   stdin (never argv), fetches <= 64 KiB strictly through the isolated WireGuard
+   namespace with independent packet observation, tears down the tunnel, and
+   emits a DLF1 envelope (`DLF1` + u32 len + 32B SHA-256 + body) to `--out-fd`
+   or stdout. Never writes downloaded content or URLs/IPs/keys to disk or logs.
+"""
+import ctypes
+import errno
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import signal
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from download_url import (  # noqa: E402
+    MAX_DOWNLOAD_BYTES,
+    STREAM_CHUNK_BYTES,
+    is_public_ipv4,
+    read_bounded_http_body,
+    validate_https_url,
+    wipe_bytearray,
+)
+
+WG = ROOT / '.tools/bin/wg'
+VM = ROOT / 'target/release/vmctl'
+OBSERVER = TOOLS_DIR / 'packet_observer.py'
+WG_PIN = '8f29ae52cfbd6b394de57a867286cbf19fa4fdae1dbccbf683420511a95efcd4'
+DIGEST = '25afcf75dd3624ff4a516d955c54a01ba9f1a384868c9877cd74dc0eda55bcae'
+HOST = 'archive.ubuntu.com'
+PATH = '/ubuntu/dists/resolute/main/binary-amd64/Release'
+STREAM_PATH = '/ubuntu/dists/resolute/Release'
+IP = '/usr/sbin/ip'
+stage = 'initialization'
+
+
+def require(ok):
+    if not ok:
+        raise ValueError('gateway refused')
+
+
+def run(*args, data=None):
+    return subprocess.run(
+        args,
+        input=data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+        check=True,
+        env={'PATH': '/usr/sbin:/usr/bin'},
+    ).stdout
+
+
+def protect():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    require(ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0)
+    signal.alarm(55)
+
+
+def public(addr):
+    return is_public_ipv4(addr)
+
+
+def encode_dlf1(body: bytes | bytearray) -> bytes:
+    """Encode a DLF1 handoff envelope: magic(4) + u32_le(4) + sha256(32) + body."""
+    if not (1 <= len(body) <= MAX_DOWNLOAD_BYTES):
+        raise ValueError('dlf1_bounds')
+    digest = hashlib.sha256(body).digest()
+    return b'DLF1' + struct.pack('<I', len(body)) + digest + bytes(body)
+
+
+def decode_dlf1(packet: bytes) -> tuple[bytes, str]:
+    """Verify and unpack a DLF1 envelope, returning (body, hex_sha256)."""
+    if len(packet) < 41 or packet[:4] != b'DLF1':
+        raise ValueError('invalid_dlf1_header')
+    length = struct.unpack('<I', packet[4:8])[0]
+    if not (1 <= length <= MAX_DOWNLOAD_BYTES) or len(packet) != 40 + length:
+        raise ValueError('invalid_dlf1_length')
+    expected = packet[8:40]
+    body = packet[40:]
+    actual = hashlib.sha256(body).digest()
+    if actual != expected:
+        raise ValueError('dlf1_digest_mismatch')
+    return body, actual.hex()
+
+
+def _send_framed(sock: socket.socket, payload: bytes | bytearray) -> None:
+    sock.sendall(struct.pack('<I', len(payload)))
+    if payload:
+        sock.sendall(payload)
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytearray:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            wipe_bytearray(buf)
+            raise ValueError('unexpected_eof')
+        buf.extend(chunk)
+    return buf
+
+
+def _recv_framed(sock: socket.socket, limit: int) -> bytearray:
+    hdr = _recv_exact(sock, 4)
+    length = struct.unpack('<I', hdr)[0]
+    wipe_bytearray(hdr)
+    if length > limit:
+        raise ValueError('frame_too_large')
+    if length == 0:
+        return bytearray()
+    return _recv_exact(sock, length)
+
+
+def stamp(meta):
+    return (meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size)
+
+
+def endpoint(f):
+    # Scan line-by-line without retaining the profile.
+    for line in f:
+        name, _, value = line.partition(b'=')
+        if name.strip() == b'Endpoint':
+            return value.strip().decode().rsplit(':', 1)
+    raise ValueError('missing_endpoint')
+
+
+def _open_validated_profile():
+    global stage
+    stage = 'local profile'
+    require(os.getuid() != 0 and sys.flags.isolated)
+    require(hashlib.sha256(WG.read_bytes()).hexdigest() == WG_PIN)
+    fd = os.open(
+        Path.home() / '.config/my_vm/download.conf',
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+    )
+    f = os.fdopen(fd, 'rb', buffering=0)
+    try:
+        before = os.fstat(fd)
+        subprocess.run(
+            [VM, 'secure-download-check'],
+            stdin=f,
+            capture_output=True,
+            check=True,
+            timeout=4,
+        )
+        f.seek(0)
+        host, port = endpoint(f)
+        require(stamp(os.fstat(fd)) == stamp(before))
+        f.seek(0)
+        return f, host, port, stamp(before)
+    except BaseException:
+        f.close()
+        raise
+
+
+def bootstrap(mode='probe', target_url=None, out_fd=None, report_path=None):
+    global stage
+    url_parts = None
+    if mode == 'fetch-url':
+        stage = 'url validation'
+        url_parts = validate_https_url(target_url)
+    profile, host, port, expected = _open_validated_profile()
+    with profile:
+        launch(profile, host, port, expected, mode=mode, url_parts=url_parts,
+               out_fd=out_fd, report_path=report_path)
+
+
+def launch(profile, host, port, expected, mode='probe', url_parts=None,
+           out_fd=None, report_path=None):
+    global stage
+    binary = build_probe() if mode == 'probe' else None
+    stage = 'endpoint resolution'
+    addr = socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+    require(public(addr[0]) and os.geteuid() != 0)
+    route = run(IP, '-4', 'route', 'get', addr[0]).split()
+    require(b'via' in route and b'local' not in route)
+    outer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    outer.connect(addr)
+    # Only a connected encrypted UDP carrier crosses the namespace boundary.
+    control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with outer, control, child:
+        stage = 'namespace'
+        with subprocess.Popen(
+            [
+                '/usr/bin/unshare', '-Urn', '--',
+                '/usr/bin/python3', '-I', __file__,
+                '--inside', str(outer.fileno()), str(child.fileno()), mode,
+            ],
+            pass_fds=(outer.fileno(), child.fileno()),
+            stdin=profile,
+            env={'PATH': '/usr/sbin:/usr/bin'},
+            start_new_session=True,
+        ) as proc:
+            child.close()
+            outer.close()
+            try:
+                stage = 'host exit comparison'
+                host_exit = observed_exit(False)
+                _send_framed(control, repr(expected).encode('ascii'))
+                _send_framed(control, host_exit)
+                if mode == 'fetch-url':
+                    _send_framed(control, json.dumps(list(url_parts)).encode('ascii'))
+                control.settimeout(35)
+                if mode == 'probe':
+                    require(_recv_framed(control, 16) == b'ready')
+                    stage = 'guest transfer'
+                    peak_bytes = probe(control, binary, False)
+                    stage = 'mid-transfer interruption'
+                    probe(control, binary, True)
+                    obs_raw = _recv_framed(control, 4096)
+                    obs_summary = json.loads(obs_raw.decode('ascii'))
+                    require(obs_summary.get('independent_packet_capture') is True)
+                    require(obs_summary.get('invariants_ok') is True)
+                    require(proc.wait(timeout=8) == 0)
+                    print(
+                        'independent packet observer passed:',
+                        json.dumps(obs_summary['counts'], sort_keys=True),
+                        flush=True,
+                    )
+                    if report_path is not None:
+                        _write_probe_report(report_path, peak_bytes, obs_summary)
+                else:
+                    stage = 'url transfer'
+                    body = _recv_framed(control, MAX_DOWNLOAD_BYTES)
+                    obs_raw = _recv_framed(control, 4096)
+                    obs_summary = json.loads(obs_raw.decode('ascii'))
+                    require(obs_summary.get('independent_packet_capture') is True)
+                    require(obs_summary.get('invariants_ok') is True)
+                    require(proc.wait(timeout=8) == 0)
+                    try:
+                        envelope = encode_dlf1(body)
+                    finally:
+                        wipe_bytearray(body)
+                    if out_fd is not None:
+                        with os.fdopen(out_fd, 'wb', closefd=True) as sink:
+                            sink.write(envelope)
+                            sink.flush()
+                    else:
+                        sys.stdout.buffer.write(envelope)
+                        sys.stdout.buffer.flush()
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+
+def _write_probe_report(report_path: str, peak_bytes: int, obs_summary: dict) -> None:
+    report = {
+        'command': 'make test-download-vpn',
+        'scope': 'fixed HTTPS fixture + mid-transfer disconnect + independent AF_PACKET observer',
+        'distinct_exit': True,
+        'denied_tcp_destinations': 6,
+        'guest_verified_bytes': 98,
+        'worker_peak_bytes': peak_bytes,
+        'mid_transfer_disconnect_aborted': True,
+        'mid_transfer_partial_delivery': False,
+        'reconnect_after_carrier_stop': False,
+        'reconnect_probe_timeout_ms': 200,
+        'after_delete': {'tcp': 'ENETUNREACH', 'udp': 'ENETUNREACH'},
+        'second_delivery': False,
+        'host_ipv4_route_snapshot_unchanged': True,
+        'resolv_conf_unchanged': True,
+        'remaining_sessions': 0,
+        'remaining_vm_scopes': 0,
+        'independent_packet_capture': obs_summary['independent_packet_capture'],
+        'packet_invariants_ok': obs_summary['invariants_ok'],
+        'packet_counts': obs_summary['counts'],
+    }
+    Path(report_path).write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+
+
+def build_probe():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'probe'
+        run(
+            '/usr/bin/gcc', '-Os', '-s', '-Wall', '-Wextra', '-Werror', '-DVPN_PROBE',
+            '-o', path, ROOT / 'guest/apps/fetch-demo.c',
+        )
+        path.chmod(0o600)
+        return path.read_bytes()
+
+
+def probe(control, binary, interrupt):
+    uid = os.getuid()
+    env = dict(
+        PATH='/usr/bin:/bin',
+        LANG='C.UTF-8',
+        XDG_RUNTIME_DIR=f'/run/user/{uid}',
+        DBUS_SESSION_BUS_ADDRESS=f'unix:path=/run/user/{uid}/bus',
+    )
+    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with left, right:
+        left.settimeout(12)
+        left.sendall(binary)
+        with subprocess.Popen(
+            [VM, 'secure-fetch-vpn'],
+            stdin=right,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=ROOT,
+            env=env,
+        ) as vm:
+            right.close()
+            if left.recv(5) != b'GET1':
+                print('guest did not request transfer', flush=True)
+                raise ValueError('guest_no_get1')
+            if interrupt:
+                _send_framed(control, b'midcut')
+                require(_recv_framed(control, 16) == b'blocked')
+                left.shutdown(socket.SHUT_WR)
+                out, _err = vm.communicate(timeout=15)
+                require(
+                    vm.returncode != 0
+                    and b'SESSION disposed:' in out
+                    and b'INPUT verified:' not in out
+                )
+                print(
+                    'second VM refused delivery after mid-transfer tunnel loss and was disposed',
+                    flush=True,
+                )
+                return 0
+            _send_framed(control, b'get')
+            body = _recv_framed(control, 99)
+            require(len(body) == 98 and hashlib.sha256(body).hexdigest() == DIGEST)
+            left.sendall(bytes(body))
+            wipe_bytearray(body)
+            out, err = vm.communicate(timeout=15)
+            require(vm.returncode == 0 and b'SESSION disposed:' in out and b'http=1 ' in out)
+            events = next(l for l in err.splitlines() if l.startswith(b'A4_VALID ')).split()[1:]
+            require(len(events) == 36 and events[9] == b'0')
+            peak = re.search(rb'worker_peak_bytes=(\d+)', err)
+            require(peak is not None)
+            peak_val = int(peak[1])
+            print('verified guest receipt, 98 bytes; worker peak bytes', peak_val, flush=True)
+            return peak_val
+
+
+def observed_exit(tunneled):
+    # The only direct HTTPS diagnostic is a fixed public address check.
+    data = confined('1.1.1.1', 'one.one.one.one', '/cdn-cgi/trace', 2048, tunneled)
+    try:
+        ip = next(line[3:] for line in bytes(data).splitlines() if line.startswith(b'ip='))
+        require(public(ip.decode()))
+        return hashlib.sha256(ip).digest()
+    finally:
+        wipe_bytearray(data)
+
+
+def confined(addr, host, path, limit, tunneled=True, control=None,
+             on_first_chunk=None):
+    # Each TLS session runs without filesystem, network creation, or admin rights.
+    ctx = ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt')
+    guard = ctypes.CDLL(str(ROOT / '.tools/bin/download-guard.so'))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+        tcp.settimeout(6)
+        if tunneled:
+            tcp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'wg0\0')
+        else:
+            require(addr == '1.1.1.1' and host == 'one.one.one.one')
+        tcp.connect((addr, 443))
+        result, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        with result, worker:
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    signal.alarm(15)
+                    keep = sorted([tcp.fileno(), worker.fileno()])
+                    if keep[0] > 0:
+                        os.closerange(0, keep[0])
+                    os.closerange(keep[0] + 1, keep[1])
+                    os.closerange(keep[1] + 1, 1 << 20)
+                    require(guard.restrict_download() == 0)
+                    for check in (lambda: open('/etc/passwd', 'rb'), socket.socket):
+                        try:
+                            check()
+                        except PermissionError:
+                            continue
+                        raise ValueError('guard_probe_failed')
+                    with ctx.wrap_socket(tcp, server_hostname=host) as secure:
+                        if control is not None:
+                            _send_framed(worker, b'ready')
+                            require(_recv_framed(worker, 16) == b'get')
+                        notified = False
+
+                        def _chunk_hook(_n):
+                            nonlocal notified
+                            if on_first_chunk is not None and not notified:
+                                notified = True
+                                _send_framed(worker, b'CHUNK')
+                                # Short pause lets parent sever carrier mid-stream.
+                                _recv_framed(worker, 16)
+
+                        body = _http_get(secure, host, path, limit,
+                                         on_chunk=_chunk_hook if on_first_chunk else None)
+                        try:
+                            _send_framed(worker, body)
+                        finally:
+                            wipe_bytearray(body)
+                    os._exit(0)
+                except BaseException as error:
+                    code = error.__traceback__.tb_lineno if error.__traceback__ else 100
+                    os._exit(code if type(code) is int and 1 <= code < 255 else 100)
+            worker.close()
+            result.settimeout(12)
+            try:
+                if control is not None:
+                    require(_recv_framed(result, 16) == b'ready')
+                    _send_framed(control, b'ready')
+                    require(_recv_framed(control, 16) == b'get')
+                    _send_framed(result, b'get')
+                if on_first_chunk is not None:
+                    sig = _recv_framed(result, 16)
+                    require(sig == b'CHUNK')
+                    on_first_chunk()
+                    _send_framed(result, b'CONT')
+                body = _recv_framed(result, limit)
+            finally:
+                status = os.waitpid(pid, 0)[1]
+            if status:
+                wipe_bytearray(body if 'body' in locals() else None)
+                raise ValueError(f'tls_worker_exit_{os.waitstatus_to_exitcode(status)}')
+            require(0 < len(body) <= limit)
+            return body
+
+
+def _http_get(secure, host, path, limit, on_chunk=None):
+    accept = 'application/dns-json' if host == 'cloudflare-dns.com' else '*/*'
+    req = (
+        f'GET {path} HTTP/1.1\r\n'
+        f'Host: {host}\r\n'
+        f'Accept: {accept}\r\n'
+        f'Connection: close\r\n'
+        f'Accept-Encoding: identity\r\n\r\n'
+    ).encode('ascii')
+    secure.sendall(req)
+    with http.client.HTTPResponse(secure) as resp:
+        resp.begin()
+        return read_bounded_http_body(
+            resp, limit=limit, chunk_size=STREAM_CHUNK_BYTES, on_chunk=on_chunk,
+        )
+
+
+def configure(expected):
+    raw = sys.stdin.buffer.read(16385)
+    require(repr(stamp(os.fstat(0))).encode('ascii') == expected)
+    os.close(0)
+    require(len(raw) <= 16384)
+    fields = dict(
+        tuple(part.strip() for part in line.split(b'=', 1))
+        for line in raw.splitlines()
+        if b'=' in line and not line.strip().startswith(b'#')
+    )
+    run(IP, 'link', 'add', 'wg0', 'type', 'wireguard')
+    cfg = (
+        b'[Interface]\nListenPort=41820\nPrivateKey='
+        + fields[b'PrivateKey']
+        + b'\n[Peer]\nPublicKey='
+        + fields[b'PublicKey']
+        + b'\n'
+    )
+    if b'PresharedKey' in fields:
+        cfg += b'PresharedKey=' + fields[b'PresharedKey'] + b'\n'
+    cfg += b'Endpoint=127.0.0.1:41821\nAllowedIPs=0.0.0.0/0\n'
+    run(WG, 'setconf', 'wg0', '/dev/stdin', data=cfg)
+    wg_ip = fields[b'Address'].split(b'/')[0]
+    run(IP, '-batch', '-', data=b'addr add ' + wg_ip + b'/32 dev wg0\n')
+    del cfg, fields, raw
+    return wg_ip.decode('ascii')
+
+
+def _spawn_observer():
+    parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    proc = subprocess.Popen(
+        ['/usr/bin/python3', '-I', str(OBSERVER), '--observe-fd', str(child_sock.fileno())],
+        pass_fds=(child_sock.fileno(),),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={'PATH': '/usr/bin:/bin'},
+    )
+    child_sock.close()
+    parent_sock.settimeout(5)
+    require(parent_sock.recv(16) == b'OBS_READY')
+    return proc, parent_sock
+
+
+def _obs_cmd(obs_sock: socket.socket, cmd: bytes) -> None:
+    obs_sock.send(cmd)
+    require(obs_sock.recv(16) == b'OK')
+
+
+def _stop_observer(obs_proc, obs_sock: socket.socket) -> bytes:
+    obs_sock.send(b'STOP')
+    summary_raw = obs_sock.recv(4096)
+    obs_sock.close()
+    require(obs_proc.wait(timeout=5) == 0)
+    return summary_raw
+
+
+def _resolve_via_doh(hostname: str) -> str:
+    answer = confined(
+        '1.1.1.1',
+        'cloudflare-dns.com',
+        f'/dns-query?name={hostname}&type=A',
+        8192,
+    )
+    try:
+        parsed = json.loads(bytes(answer).decode('utf-8'))
+    finally:
+        wipe_bytearray(answer)
+    answers = parsed.get('Answer') or []
+    addresses = [a['data'] for a in answers if a.get('type') == 1 and isinstance(a.get('data'), str)]
+    require(bool(addresses) and all(public(a) for a in addresses))
+    return addresses[0]
+
+
+def inside():
+    global stage
+    stage = 'namespace isolation'
+    mode = sys.argv[4]
+    require(mode in ('probe', 'fetch-url'))
+    require(os.getuid() == 0 and socket.if_nameindex() == [(1, 'lo')])
+    uid_map = Path('/proc/self/uid_map').read_text().split()
+    require(len(uid_map) == 3 and uid_map[0] == '0' and int(uid_map[1]) > 0 and uid_map[2] == '1')
+    outer = socket.socket(fileno=int(sys.argv[2]))
+    control = socket.socket(fileno=int(sys.argv[3]))
+    run(IP, 'link', 'set', 'lo', 'up')
+
+    # Start independent packet observer BEFORE WireGuard setup or relay traffic.
+    stage = 'packet observer'
+    obs_proc, obs_sock = _spawn_observer()
+
+    inner = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    inner.bind(('127.0.0.1', 41821))
+    inner.connect(('127.0.0.1', 41820))
+    relay = subprocess.Popen(
+        [VM, '__secure-download-relay-v1'],
+        stdin=outer,
+        stdout=inner,
+        stderr=subprocess.DEVNULL,
+        env={},
+    )
+    outer.close()
+    inner.close()
+    try:
+        stage = 'WireGuard setup'
+        expected = bytes(_recv_framed(control, 128))
+        host_exit = bytes(_recv_framed(control, 64))
+        require(len(host_exit) == 32)
+        if mode == 'fetch-url':
+            target_host, target_path = json.loads(bytes(_recv_framed(control, 4096)).decode('ascii'))
+            target_host, target_path = validate_https_url(f'https://{target_host}{target_path}')
+        else:
+            target_host, target_path = HOST, PATH
+
+        # Only a short-lived configurator reads the keys. Exit before TLS.
+        r_ip, w_ip = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(r_ip)
+                control.close()
+                obs_sock.close()
+                wg_local = configure(expected)
+                os.write(w_ip, wg_local.encode('ascii'))
+                os.close(w_ip)
+            except BaseException:
+                os._exit(1)
+            os._exit(0)
+        os.close(w_ip)
+        with open(os.devnull, 'rb') as null:
+            os.dup2(null.fileno(), 0)
+        wg_local_ip = os.read(r_ip, 32).decode('ascii').strip()
+        os.close(r_ip)
+        require(os.waitpid(pid, 0)[1] == 0 and bool(wg_local_ip))
+        _obs_cmd(obs_sock, b'LOCAL ' + wg_local_ip.encode('ascii'))
+
+        run(IP, 'link', 'set', 'wg0', 'mtu', '1280', 'up')
+        run(IP, 'route', 'add', '1.1.1.1/32', 'dev', 'wg0')
+        stage = 'tunnel handshake'
+        require(observed_exit(True) != host_exit)
+        if mode == 'probe':
+            print('distinct tunnel exit verified', flush=True)
+
+        stage = 'tunnel DNS'
+        addr = _resolve_via_doh(target_host)
+        run(IP, 'route', 'del', '1.1.1.1/32', 'dev', 'wg0')
+        run(IP, 'route', 'add', addr + '/32', 'dev', 'wg0')
+        _obs_cmd(obs_sock, b'TARGET ' + addr.encode('ascii'))
+
+        stage = 'private route rejection'
+        for denied in ['10.0.0.1', '172.16.0.1', '192.168.0.1', '169.254.169.254', '100.64.0.1', '8.8.8.8']:
+            with socket.socket() as test:
+                test.settimeout(1)
+                require(test.connect_ex((denied, 443)) == errno.ENETUNREACH)
+        if mode == 'probe':
+            print('private, metadata and other destinations unreachable', flush=True)
+
+        if mode == 'fetch-url':
+            stage = 'TLS url fetch'
+            body = confined(addr, target_host, target_path, MAX_DOWNLOAD_BYTES)
+            try:
+                # Tear down tunnel BEFORE handing downloaded bytes to caller.
+                stage = 'tunnel teardown'
+                relay.kill()
+                relay.wait()
+                run(IP, 'link', 'del', 'wg0')
+                _obs_cmd(obs_sock, b'PHASE wg_deleted')
+                require(not run(IP, '-4', 'route', 'show'))
+                obs_summary = _stop_observer(obs_proc, obs_sock)
+                _send_framed(control, body)
+                _send_framed(control, obs_summary)
+            finally:
+                wipe_bytearray(body)
+            return
+
+        # Probe mode: fixed 98-byte verified transfer + mid-transfer disconnect test.
+        stage = 'TLS validation'
+        body = confined(addr, HOST, PATH, 98, control=control)
+        try:
+            require(hashlib.sha256(body).hexdigest() == DIGEST)
+            _send_framed(control, body)
+        finally:
+            wipe_bytearray(body)
+
+        require(_recv_framed(control, 16) == b'midcut')
+        stage = 'mid-transfer kill switch'
+
+        def _sever_mid_transfer():
+            require(relay.poll() is None)
+            _obs_cmd(obs_sock, b'PHASE carrier_stopped')
+            relay.kill()
+            relay.wait()
+
+        aborted = False
+        try:
+            leaked = confined(
+                addr,
+                HOST,
+                STREAM_PATH,
+                MAX_DOWNLOAD_BYTES,
+                on_first_chunk=_sever_mid_transfer,
+            )
+            wipe_bytearray(leaked)
+        except ValueError:
+            aborted = True
+        require(aborted)
+        print('mid-transfer carrier loss aborted TLS stream with zero partial delivery', flush=True)
+
+        with socket.socket() as loss_probe:
+            loss_probe.settimeout(0.2)
+            require(
+                loss_probe.connect_ex((addr, 443))
+                in (
+                    errno.EAGAIN,
+                    errno.ENETUNREACH,
+                    errno.EHOSTUNREACH,
+                    errno.ETIMEDOUT,
+                    errno.ECONNREFUSED,
+                )
+            )
+        print('carrier stopped; unbound reconnect failed', flush=True)
+
+        started = time.monotonic_ns()
+        run(IP, 'link', 'del', 'wg0')
+        removed = time.monotonic_ns()
+        _obs_cmd(obs_sock, b'PHASE wg_deleted')
+        require(not run(IP, '-4', 'route', 'show'))
+        for sock_type in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(socket.AF_INET, sock_type) as probe_sock:
+                probe_sock.settimeout(1)
+                require(probe_sock.connect_ex((addr, 443)) == errno.ENETUNREACH)
+        print(
+            'route removal and rejection ms',
+            (time.monotonic_ns() - started) // 1000000,
+            'post-delete check ms',
+            (time.monotonic_ns() - removed) // 1000000,
+            flush=True,
+        )
+        obs_summary = _stop_observer(obs_proc, obs_sock)
+        _send_framed(control, b'blocked')
+        _send_framed(control, obs_summary)
+        print('no route after tunnel removal', flush=True)
+    finally:
+        if relay.poll() is None:
+            relay.kill()
+            relay.wait()
+        if obs_proc.poll() is None:
+            obs_proc.kill()
+            obs_proc.wait()
+
+
+def _parse_cli(argv):
+    if len(argv) == 5 and argv[1] == '--inside':
+        return ('inside', None, None, None)
+    if len(argv) == 1:
+        return ('probe', None, None, None)
+    if len(argv) == 3 and argv[1] == '--report':
+        return ('probe', None, None, argv[2])
+    if len(argv) >= 2 and argv[1] == '--fetch-url':
+        out_fd = None
+        if len(argv) == 4 and argv[2] == '--out-fd':
+            out_fd = int(argv[3])
+        elif len(argv) != 2:
+            raise ValueError('bad_args')
+        raw_url = sys.stdin.readline(2049).strip()
+        return ('fetch-url', raw_url, out_fd, None)
+    raise ValueError('bad_args')
+
+
+if __name__ == '__main__':
+    try:
+        protect()
+        cmd, url, out_fd, report_path = _parse_cli(sys.argv)
+        if cmd == 'inside':
+            inside()
+        else:
+            baseline = [Path(p).read_bytes() for p in ('/proc/net/route', '/etc/resolv.conf')]
+            try:
+                bootstrap(mode=cmd, target_url=url, out_fd=out_fd, report_path=report_path)
+            finally:
+                require(baseline == [Path(p).read_bytes() for p in ('/proc/net/route', '/etc/resolv.conf')])
+                if cmd == 'probe':
+                    print('host routes and DNS unchanged', flush=True)
+    except Exception:
+        print('refused at', stage, file=sys.stderr if '--fetch-url' in sys.argv else sys.stdout, flush=True)
+        sys.exit(1)

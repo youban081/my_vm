@@ -116,6 +116,9 @@ class Dashboard(Gtk.ApplicationWindow):
         self.select = Gtk.Button(label=tr('ana.select_file'))
         self.select.connect('clicked', self.choose_input)
         top.append(self.select)
+        self.download_btn = Gtk.Button(label=tr('ana.download_url'))
+        self.download_btn.connect('clicked', self.open_download_dialog)
+        top.append(self.download_btn)
         self.execute = Gtk.Button(label=tr('ana.run_isolated'), sensitive=False)
         self.execute.add_css_class('start')
         self.execute.connect('clicked',self.run_session)
@@ -274,6 +277,7 @@ class Dashboard(Gtk.ApplicationWindow):
         self.ana_heading.set_text(tr('ana.title'))
         self.ana_sub.set_text(tr('ana.sub'))
         self.select.set_label(tr('ana.select_file'))
+        self.download_btn.set_label(tr('ana.download_url'))
         self.execute.set_label(tr('ana.run_isolated'))
         self.live.set_label(tr('ana.guest_screen'))
         self.start.set_label(tr('ana.selftest'))
@@ -403,7 +407,16 @@ class Dashboard(Gtk.ApplicationWindow):
     def choose_input(self, _):
         choose(self, tr('ana.choose_file'), self.select_input)
 
-    def select_input(self,path, data=None):
+    def open_download_dialog(self, _=None):
+        if self.session or self.folder.apps.current or not self.analysis.get_visible():
+            return None
+        self.folder.lock()
+        from download_gui import DownloadDialog
+        dlg = DownloadDialog(self, lambda payload: self.select_input(None, data=payload, source='vpn'))
+        dlg.present()
+        return dlg
+
+    def select_input(self, path, data=None, source=None):
         if self.session or not self.analysis.get_visible():
             return
         self.data = None
@@ -431,7 +444,12 @@ class Dashboard(Gtk.ApplicationWindow):
         self.input_type.set_text(f"{info['type']}   ·   {info['bytes']:,} B")
         self.hash.set_text('SHA-256   ' + info['sha256'][:16] + '…')
         self.hash.set_tooltip_text(info['sha256'])
-        self.location.set_text(tr('ana.loc.staged_vault' if data is not None else 'ana.loc.staged'))
+        if source == 'vpn':
+            self.location.set_text(tr('ana.loc.staged_vpn'))
+        elif data is not None:
+            self.location.set_text(tr('ana.loc.staged_vault'))
+        else:
+            self.location.set_text(tr('ana.loc.staged'))
         self.reason.set_text(tr('ana.reason.staged'))
         self.execute.set_sensitive(True)
         self.state.set_text(tr('ana.state.staged'))
@@ -493,6 +511,7 @@ class Dashboard(Gtk.ApplicationWindow):
         self.personal.set_sensitive(False)
         self.execute.set_sensitive(False)
         self.select.set_sensitive(False)
+        self.download_btn.set_sensitive(False)
         self.mock_net.set_sensitive(False)
         if not self.file_mode:
             self.input_type.set_text('probe.sh   ·   Ubuntu dash')
@@ -569,6 +588,7 @@ class Dashboard(Gtk.ApplicationWindow):
         self.show_screen(False)
         self.personal.set_sensitive(True)
         self.select.set_sensitive(True)
+        self.download_btn.set_sensitive(True)
         self.mock_net.set_sensitive(True)
         self.live.set_sensitive(True)
         self.start.set_sensitive(True)

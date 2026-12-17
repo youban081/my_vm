@@ -2,8 +2,10 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod filter;
 mod memory;
+mod relay;
 pub use filter::{lock_broker, lock_egress, lock_net_sim, lock_vault_custody, lock_worker};
 pub use memory::{LockedBytes, PrivateBytes, zeroize_slice};
+pub use relay::relay;
 use std::fs;
 use std::io;
 use std::os::fd::RawFd;
@@ -74,7 +76,7 @@ fn limit(resource: libc::__rlimit_resource_t, amount: u64) -> Result<()> {
     Ok(())
 }
 
-fn no_dumps() -> Result<()> {
+pub fn no_dumps() -> Result<()> {
     limit(libc::RLIMIT_CORE, 0)?;
     // SAFETY: scalar prctl parameters with no pointers.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {

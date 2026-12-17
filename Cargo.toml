@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vm-core", "crates/backend-kvm", "crates/vmctl", "crates/host-security", "crates/session-store", "crates/session-manager"]
+members = ["crates/vm-core", "crates/backend-kvm", "crates/vmctl", "crates/host-security", "crates/session-store", "crates/session-manager", "crates/doc-check"]
 resolver = "3"
 
 [workspace.package]

@@ -7,7 +7,7 @@ VMCTL := target/release/vmctl
 # Even with make -j, the live suites share a single session directory.
 .NOTPARALLEL:
 
-.PHONY: help run build check check-images fuzz-long recover sbom notices test-gtk test-kvm test-linux test-all clean-check
+.PHONY: test-download-vpn test-download help run build check check-images fuzz-long recover sbom notices test-gtk test-kvm test-linux test-all clean-check
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[1;32m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -45,6 +45,20 @@ test-gtk: ## Run live GTK4 suites sequentially (i18n, UX/security, licenses, Win
 	$(PYTHON) tools/check_licenses_gtk.py
 	$(PYTHON) tools/check_wine_gtk.py
 	$(PYTHON) tools/check_wow_gtk.py
+
+.tools/bin/download-guard.so: tools/download_guard.c
+	mkdir -p .tools/bin
+	/usr/bin/gcc -std=c23 -Os -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now -s -o $@ $<
+
+test-download-vpn: ## Opt-in live VPN check over the real internet: MY_VM_LIVE_VPN=1 make test-download-vpn
+	@test "$${MY_VM_LIVE_VPN:-}" = 1 || { echo "Refusing: this test uses a real VPN tunnel and the internet. Re-run with MY_VM_LIVE_VPN=1." >&2; exit 2; }
+	$(MAKE) build clean-check .tools/bin/download-guard.so
+	$(PYTHON) -I tools/download_gateway.py --report docs/evidence/download-vpn.json
+	$(MAKE) clean-check
+
+test-download: build ## Exercise the pinned mock download, GTK review UI, and offline handoff, one VM at a time
+	$(PYTHON) tools/check_download_vm.py
+	$(PYTHON) tools/check_download_gui.py
 
 test-kvm: ## Run live KVM suites sequentially (1 VM at a time)
 	$(PYTHON) tools/check_hardening.py

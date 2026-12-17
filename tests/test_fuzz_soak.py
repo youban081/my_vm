@@ -24,3 +24,40 @@ class SoakResults(unittest.TestCase):
         ):
             with self.subTest(change=new), self.assertRaises(RuntimeError):
                 parse_results('session_store', self.output.replace(old, new), 300)
+
+
+class SoakVerdict(unittest.TestCase):
+    def log(self, *events):
+        import json
+        return [json.dumps(e) for e in events]
+
+    def test_complete_requires_matching_terminal(self):
+        from tools.fuzz_soak import verdict
+        start = {'event': 'start', 'rounds': 2, 'utc': 't0'}
+        r1 = {'event': 'round_complete', 'round': 1, 'cumulative_iterations': 5}
+        r2 = {'event': 'round_complete', 'round': 2, 'cumulative_iterations': 9}
+        ok = verdict(self.log(start, r1, r2, {'event': 'complete', 'rounds': 2, 'iterations': 9}))
+        self.assertEqual(ok['status'], 'complete')
+        bad = verdict(self.log(start, r1, {'event': 'complete', 'rounds': 2, 'iterations': 5}))
+        self.assertEqual(bad['status'], 'invalid')
+
+    def test_stopped_and_open_runs_do_not_pass(self):
+        from tools.fuzz_soak import verdict
+        start = {'event': 'start', 'rounds': 288}
+        r1 = {'event': 'round_complete', 'round': 1, 'cumulative_iterations': 5}
+        self.assertEqual(verdict(self.log(start, r1))['status'], 'incomplete')
+        stopped = verdict(self.log(start, r1, {'event': 'interrupted', 'signal': 'SIGTERM'}))
+        self.assertEqual((stopped['status'], stopped['rounds_completed']), ('interrupted', 1))
+        self.assertEqual(verdict(self.log(start, {'event': 'failed'}))['status'], 'failed')
+
+    def test_malformed_logs_are_invalid(self):
+        from tools.fuzz_soak import verdict
+        start = {'event': 'start', 'rounds': 2}
+        for lines in (
+            ['not json'], self.log({'event': 'round_complete', 'round': 1}),
+            self.log(start, {'event': 'round_complete', 'round': 2}),
+            self.log(start, {'event': 'failed'}, {'event': 'round_complete', 'round': 1}),
+            self.log(start, start), [],
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(verdict(lines)['status'], 'invalid')

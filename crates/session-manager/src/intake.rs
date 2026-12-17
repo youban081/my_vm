@@ -225,6 +225,36 @@ fn receive_into(dst: &mut [u8]) -> Result<usize> {
     Ok(n as usize)
 }
 
+fn check_asset(body: &[u8]) -> Result<()> {
+    if body.len() != 98
+        || format!("{:x}", Sha256::digest(body))
+            != "25afcf75dd3624ff4a516d955c54a01ba9f1a384868c9877cd74dc0eda55bcae"
+    {
+        return Err("signed release mismatch".into());
+    }
+    Ok(())
+}
+
+// One constant request, no guest-supplied URL, headers or payload.
+pub(super) fn request_release() -> Result<[u8; 98]> {
+    // SAFETY: FD 0 is the verified local seqpacket socket, payload is static.
+    if unsafe {
+        libc::send(
+            0,
+            b"GET1".as_ptr().cast(),
+            4,
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        )
+    } != 4
+    {
+        return Err("gateway unavailable".into());
+    }
+    let mut body = [0; 98];
+    let n = receive_into(&mut body)?;
+    check_asset(&body[..n])?;
+    Ok(body)
+}
+
 fn receive_packet(limit: usize) -> Result<(LockedBytes, usize)> {
     let mut bytes = LockedBytes::new(limit)?;
     let n = receive_into(bytes.bytes_mut())?;
@@ -265,6 +295,24 @@ fn parse_app_profile(buf: &mut [u8], gui: bool) -> Result<(Identity, usize)> {
         frame(&buf[24..], header, 4096)?;
     }
     Ok((identity, 24))
+}
+
+// Reuse the locked input buffer. No filename, profile records or guest hash
+// cross this boundary. The existing guest stdout transport caps bodies at 8 KiB.
+fn seal_download(buf: &mut [u8], received: usize) -> Result<usize> {
+    let frame = buf.get(..received).ok_or("download bounds")?;
+    frame_limit(frame, b"OUT1", 8192, 0)?;
+    let body = &frame[8..];
+    kind(body)?;
+    let digest = Sha256::digest(body);
+    let total = received + digest.len();
+    if total > buf.len() {
+        return Err("download envelope capacity".into());
+    }
+    buf.copy_within(8..received, 40);
+    buf[..4].copy_from_slice(b"DLF1");
+    buf[8..40].copy_from_slice(&digest);
+    Ok(total)
 }
 
 impl Sample {
@@ -433,7 +481,47 @@ impl Sample {
         self.returned = Some(data.len());
         Ok(())
     }
-    pub fn confirm(&self) -> Result<()> {
+    pub fn receive_fetch_demo(vpn: bool) -> Result<(Self, Identity)> {
+        let (mut sample, identity) = Self::receive(false, false, false, false)?;
+        // Only the pinned, network-simulator-only guest/apps/fetch-demo.c build.
+        let expected = if vpn {
+            "eaf4033f898bbf559cdefa75d9bd5bdfe5d4a75f708e89d3b61432f87fcbef0b"
+        } else {
+            "acf0ced9724830b8cb6ab238878660f69946633f02bc30e407e1cd2f990bc6d6"
+        };
+        if sample.digest != expected {
+            return Err("unexpected mock downloader".into());
+        }
+        let mut empty = LockedBytes::new(8)?;
+        empty.bytes_mut().copy_from_slice(b"APP1\0\0\0\0");
+        sample.profile = Some((empty, 0, 8));
+        Ok((sample, identity))
+    }
+
+    pub fn verify_receipt(&self) -> Result<()> {
+        let n = self.returned.ok_or("missing receipt")?;
+        let frame = &self.bytes.bytes()[..n];
+        frame_limit(frame, b"OUT1", 98, 0)?;
+        check_asset(&frame[8..])?;
+        self.check_cancel()
+    }
+
+    pub fn check_fetch_demo(&self) -> Result<()> {
+        let n = self.returned.ok_or("missing mock download")?;
+        if &self.bytes.bytes()[..n] != b"OUT1\x12\0\0\0#!/bin/sh\nexit 23\n" {
+            return Err("unexpected mock download".into());
+        }
+        self.check_cancel()
+    }
+
+    pub fn release_download(mut self) -> Result<()> {
+        self.check_fetch_demo()?;
+        let received = self.returned.take().ok_or("missing download")?;
+        self.returned = Some(seal_download(self.bytes.bytes_mut(), received)?);
+        self.send_result()
+    }
+
+    pub fn send_result(&self) -> Result<()> {
         if self.profile.is_some() {
             let n = self.returned.ok_or("missing app reply")?;
             if self.wine {
@@ -475,11 +563,13 @@ impl Sample {
                 }
             }
         }
+        Ok(())
+    }
+    pub fn report_input(&self) {
         println!(
             "INPUT verified: sha256={} bytes={} kind={}",
             self.digest, self.length, self.kind
         );
-        Ok(())
     }
     pub fn check_cancel(&self) -> Result<()> {
         let mut buf = [0u8; 2];
@@ -497,6 +587,30 @@ impl Sample {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn download_envelope_rejects_state_truncation_and_invalid_content() {
+        let mut buf = [0; 96];
+        let frame = b"OUT1\x12\0\0\0#!/bin/sh\nexit 23\n";
+        buf[..frame.len()].copy_from_slice(frame);
+        for n in [0, 7, frame.len() - 1, frame.len() + 1, usize::MAX] {
+            assert!(seal_download(&mut buf, n).is_err());
+        }
+        assert!(seal_download(&mut buf[..40], frame.len()).is_err());
+        buf[8] = 0;
+        assert!(seal_download(&mut buf, frame.len()).is_err());
+        buf[8] = b'#';
+        let n = seal_download(&mut buf, frame.len()).unwrap();
+        assert_eq!(&buf[40..n], &frame[8..]);
+        assert_eq!(&buf[8..40], &Sha256::digest(&frame[8..])[..]);
+        assert!(seal_download(&mut buf, n).is_err());
+        let mut max = vec![b'a'; 40 + 8193];
+        max[..frame.len()].copy_from_slice(frame);
+        max[4..8].copy_from_slice(&8193u32.to_le_bytes());
+        assert!(seal_download(&mut max, 8 + 8193).is_err());
+        max[4..8].copy_from_slice(&8192u32.to_le_bytes());
+        assert_eq!(seal_download(&mut max, 8 + 8192).unwrap(), 40 + 8192);
+    }
+
     use super::*;
     #[test]
     fn wine_bounds_and_separation() {

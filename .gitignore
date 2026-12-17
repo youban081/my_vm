@@ -10,6 +10,12 @@ __pycache__/
 .env
 .env.*
 *.key
+*.conf
+*.ovpn
+*.wg
+*.wgconf
+*.p8
+*.pkcs12
 *.pem
 *.p12
 *.pfx
@@ -38,6 +44,8 @@ __pycache__/
 # Only the public guide and build/test inputs below belong in the repository.
 /docs/*
 !/docs/BUILD.md
+!/docs/improvement-plan-20261217.md
+!/docs/worklog.md
 !/docs/evidence/
 /docs/evidence/*
 !/docs/evidence/stage2-guest-provenance.json

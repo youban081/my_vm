@@ -24,6 +24,9 @@ def main(native: bool = False) -> None:
         ["cargo", "build", "--offline", "--locked", "--workspace"],
     ]:
         subprocess.run(args, cwd=ROOT, check=True)
+    # Rust link checker: missing targets, public docs pointing at ignored paths,
+    # absolute host paths, and RTM rows without evidence links.
+    subprocess.run([ROOT / "target/debug/doc-check", ROOT], cwd=ROOT, check=True)
     executable = ROOT / "target/debug/vmctl"
     for args, code, expected in [
         (["run"], 1, "Execution refused"),
@@ -74,6 +77,9 @@ def main(native: bool = False) -> None:
             subprocess.run(['/usr/bin/gcc','-std=c23','-Os','-Wall','-Wextra','-Werror',
                             '-Wconversion','-Wshadow','-Wformat=2','-fanalyzer','-c',
                             'guest/analysis/'+name,'-o','/dev/null'],cwd=ROOT,check=True)
+        subprocess.run(['/usr/bin/gcc','-std=c23','-Os','-Wall','-Wextra','-Werror',
+                        '-Wconversion','-Wshadow','-Wformat=2','-fanalyzer','-fPIC','-c',
+                        'tools/download_guard.c','-o','/dev/null'],cwd=ROOT,check=True)
         subprocess.run([sys.executable, "tools/check_native.py"], cwd=ROOT, check=True)
     print("Validation passed: Python tests, Rust checks and 26 CLI refusal/schema/usage cases")
 

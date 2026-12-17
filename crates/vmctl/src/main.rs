@@ -125,6 +125,10 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let result: Result<(), String> = match values.as_slice() {
+        ["__secure-download-relay-v1"] => host_security::relay(),
+        ["secure-download-check"] => session_manager::check_download_profile().map(|()| {
+            println!("Profile syntax accepted. Tunnel not connected. Internet disabled.");
+        }),
         ["__secure-broker-v1"]
         | ["__secure-file-broker-v1"]
         | ["__secure-gui-broker-v1"]
@@ -165,6 +169,8 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
         | ["secure-display"]
         | ["secure-file"]
         | ["secure-sim"]
+        | ["secure-fetch-sim"]
+        | ["secure-fetch-vpn"]
         | ["secure-wine"]
         | ["secure-wow"]
         | ["secure-gui"]
@@ -178,7 +184,8 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                         backend_kvm::WINE_KERNEL
                     } else if name == "secure-gui" {
                         backend_kvm::GUI_KERNEL
-                    } else if name == "secure-sim" {
+                    } else if matches!(name, "secure-sim" | "secure-fetch-sim" | "secure-fetch-vpn")
+                    {
                         backend_kvm::NET_KERNEL
                     } else {
                         backend_kvm::ANALYSIS_KERNEL
@@ -203,6 +210,10 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                 "wow"
             } else if name == "secure-wine" {
                 "wine"
+            } else if name == "secure-fetch-vpn" {
+                "fetch-vpn"
+            } else if name == "secure-fetch-sim" {
+                "fetch-sim"
             } else if name == "secure-sim" {
                 "sim"
             } else if name == "secure-file" {
