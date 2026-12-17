@@ -1,0 +1,59 @@
+{
+  "metadata": [
+    {
+      "suite": "resolute",
+      "component": "main",
+      "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+      "packages_sha256": "92eb335c0ed27983d41a5a0efdf0edce3e67bfa34e8e987af9df260ca72d9bf9",
+      "signature": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID u7N3KdZlUUFKlEUkoinMi3cQWWU 2026-04-23 1776964050\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-04-23 1776964050 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n"
+    },
+    {
+      "suite": "resolute",
+      "component": "universe",
+      "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+      "packages_sha256": "9c009342905706a05822f6e751f5b1ac34b687f054bfca9a0a652178445fc44c",
+      "signature": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID u7N3KdZlUUFKlEUkoinMi3cQWWU 2026-04-23 1776964050\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-04-23 1776964050 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n"
+    },
+    {
+      "suite": "resolute-updates",
+      "component": "main",
+      "inrelease_sha256": "3fad94ba20fdd8a0b3a7ca1a09958446f13e434966393ce0e8c9cd89e0dbbeb6",
+      "packages_sha256": "cf4cf2070708af67ad4be4e65899240f35d6dc27ce407a40b19e3ff58e25f52b",
+      "signature": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID DM9sGei+mfELXMI56Kof/mkx8FA 2026-12-17 1797466721\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-12-17 1797466721 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n"
+    },
+    {
+      "suite": "resolute-updates",
+      "component": "universe",
+      "inrelease_sha256": "3fad94ba20fdd8a0b3a7ca1a09958446f13e434966393ce0e8c9cd89e0dbbeb6",
+      "packages_sha256": "967e4bcddc99041c265eff4f3b10d76688e5958f6171c8242735816a0d0aee35",
+      "signature": "[GNUPG:] NEWSIG\n[GNUPG:] KEY_CONSIDERED F6ECB3762474EDA9D21B7022871920D1991BC93C 0\n[GNUPG:] SIG_ID DM9sGei+mfELXMI56Kof/mkx8FA 2026-12-17 1797466721\n[GNUPG:] GOODSIG 871920D1991BC93C Ubuntu Archive Automatic Signing Key (2018) <ftpmaster@ubuntu.com>\n[GNUPG:] VALIDSIG F6ECB3762474EDA9D21B7022871920D1991BC93C 2026-12-17 1797466721 0 4 0 1 10 01 F6ECB3762474EDA9D21B7022871920D1991BC93C\n"
+    }
+  ],
+  "packages": [
+    {
+      "Package": "libmbedtls-dev",
+      "Version": "3.6.5-0.1ubuntu2",
+      "Filename": "pool/universe/m/mbedtls/libmbedtls-dev_3.6.5-0.1ubuntu2_amd64.deb",
+      "SHA256": "5f9edc3d5749261856cf7671ec7daba9fd453719b48b3403079da5f413f9a4c1",
+      "Size": "757934",
+      "suite": "resolute",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/m/mbedtls/libmbedtls-dev_3.6.5-0.1ubuntu2_amd64.deb",
+      "files_kept": 101
+    },
+    {
+      "Package": "ca-certificates",
+      "Version": "20261130ubuntu0.26.04.1",
+      "Filename": "pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.26.04.1_all.deb",
+      "SHA256": "58af3bdb701e0f75da14635ac1442629c4f8ec4183e63995a005f9b365186a6a",
+      "Size": "130510",
+      "suite": "resolute-updates",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.26.04.1_all.deb",
+      "files_kept": 113
+    }
+  ],
+  "ca_bundle": {
+    "certificates": 112,
+    "bytes": 167431,
+    "sha256": "b918b8b1a591680e401da3b0d4226d6fad4dada17e1e0186520da2b4b9e88355"
+  }
+}

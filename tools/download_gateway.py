@@ -11,6 +11,9 @@ Supports:
    or stdout. Never writes downloaded content or URLs/IPs/keys to disk or logs.
 """
 import ctypes
+# ssl encodes server_hostname with the idna codec. Load it now: after Landlock the
+# TLS worker cannot open module files, and a lazy import fails with LookupError.
+import encodings.idna  # noqa: F401
 import errno
 import hashlib
 import http.client
@@ -50,6 +53,8 @@ DIGEST = '25afcf75dd3624ff4a516d955c54a01ba9f1a384868c9877cd74dc0eda55bcae'
 HOST = 'archive.ubuntu.com'
 PATH = '/ubuntu/dists/resolute/main/binary-amd64/Release'
 STREAM_PATH = '/ubuntu/dists/resolute/Release'
+# Fixed public fixture larger than one chunk; only its first chunk is ever read.
+STREAM_LIMIT = 4 * 1024 * 1024
 IP = '/usr/sbin/ip'
 stage = 'initialization'
 
@@ -228,10 +233,19 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                     peak_bytes = probe(control, binary, False)
                     stage = 'mid-transfer interruption'
                     probe(control, binary, True)
+                    stage = 'packet observer summary'
                     obs_raw = _recv_framed(control, 4096)
                     obs_summary = json.loads(obs_raw.decode('ascii'))
                     require(obs_summary.get('independent_packet_capture') is True)
+                    stage = 'packet invariants'
+                    if obs_summary.get('invariants_ok') is not True:
+                        # Counts only (no addresses): show which invariant failed.
+                        expected_nonzero = {'total_packets', 'wg_ipv4', 'wg_tcp_443', 'lo_wg_udp'}
+                        bad = sorted(k for k, v in obs_summary.get('counts', {}).items()
+                                     if isinstance(v, int) and v and k not in expected_nonzero)
+                        stage = f'packet invariants (nonzero counters: {",".join(bad)[:200]})'
                     require(obs_summary.get('invariants_ok') is True)
+                    stage = 'namespace exit'
                     require(proc.wait(timeout=8) == 0)
                     print(
                         'independent packet observer passed:',
@@ -355,6 +369,26 @@ def probe(control, binary, interrupt):
             return peak_val
 
 
+def _wg_handshake_seen():
+    """True if wg0 has completed at least one handshake. Public keys are discarded."""
+    try:
+        out = run(str(WG), 'show', 'wg0', 'latest-handshakes')
+    except Exception:
+        return False
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].isdigit() and int(fields[1]) > 0:
+            return True
+    return False
+
+
+def _wg_rx_packets():
+    """Received packet counter of wg0 (a number only)."""
+    # /sys still shows the host namespace here, so ask iproute2 inside this netns.
+    data = json.loads(run(IP, '-j', '-s', 'link', 'show', 'wg0'))
+    return int(data[0]['stats64']['rx']['packets'])
+
+
 def observed_exit(tunneled):
     # The only direct HTTPS diagnostic is a fixed public address check.
     data = confined('1.1.1.1', 'one.one.one.one', '/cdn-cgi/trace', 2048, tunneled)
@@ -382,6 +416,7 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
         with result, worker:
             pid = os.fork()
             if pid == 0:
+                phase = 10
                 try:
                     signal.alarm(15)
                     keep = sorted([tcp.fileno(), worker.fileno()])
@@ -389,14 +424,18 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
                         os.closerange(0, keep[0])
                     os.closerange(keep[0] + 1, keep[1])
                     os.closerange(keep[1] + 1, 1 << 20)
+                    phase = 11
                     require(guard.restrict_download() == 0)
+                    phase = 12
                     for check in (lambda: open('/etc/passwd', 'rb'), socket.socket):
                         try:
                             check()
                         except PermissionError:
                             continue
                         raise ValueError('guard_probe_failed')
+                    phase = 13
                     with ctx.wrap_socket(tcp, server_hostname=host) as secure:
+                        phase = 14
                         if control is not None:
                             _send_framed(worker, b'ready')
                             require(_recv_framed(worker, 16) == b'get')
@@ -418,8 +457,16 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
                             wipe_bytearray(body)
                     os._exit(0)
                 except BaseException as error:
-                    code = error.__traceback__.tb_lineno if error.__traceback__ else 100
-                    os._exit(code if type(code) is int and 1 <= code < 255 else 100)
+                    # Exit code = failure class (20+) or phase (10-14); no remote data leaves.
+                    kinds = ((ssl.SSLCertVerificationError, 20), (ssl.SSLError, 21),
+                             (TimeoutError, 22), (ConnectionError, 23), (OSError, 24))
+                    code = next((c for t, c in kinds if isinstance(error, t)), phase)
+                    try:
+                        # Only the Python exception class name (a fixed identifier) is sent.
+                        _send_framed(worker, b'ERR:' + type(error).__name__.encode('ascii')[:40])
+                    except BaseException:
+                        pass
+                    os._exit(code)
             worker.close()
             result.settimeout(12)
             try:
@@ -429,16 +476,32 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
                     require(_recv_framed(control, 16) == b'get')
                     _send_framed(result, b'get')
                 if on_first_chunk is not None:
-                    sig = _recv_framed(result, 16)
+                    sig = _recv_framed(result, 64)
+                    if bytes(sig[:4]) == b'ERR:':
+                        name = bytes(sig[4:]).decode('ascii', 'replace')
+                        raise ValueError('tls_worker_' + (name.lower() if re.fullmatch(r'[A-Za-z_]{1,40}', name) else 'error'))
                     require(sig == b'CHUNK')
                     on_first_chunk()
                     _send_framed(result, b'CONT')
                 body = _recv_framed(result, limit)
-            finally:
+            except Exception:
+                # Report the worker's exit code (its failing line) instead of a bare EOF.
                 status = os.waitpid(pid, 0)[1]
+                pid = None
+                if status:
+                    raise ValueError(f'tls_worker_exit_{os.waitstatus_to_exitcode(status)}') from None
+                raise
+            finally:
+                if pid is not None:
+                    status = os.waitpid(pid, 0)[1]
             if status:
+                kind = ''
+                if 'body' in locals() and bytes(body[:4]) == b'ERR:' and len(body) <= 44:
+                    name = bytes(body[4:]).decode('ascii', 'replace')
+                    if re.fullmatch(r'[A-Za-z_]{1,40}', name):
+                        kind = '_' + name.lower()
                 wipe_bytearray(body if 'body' in locals() else None)
-                raise ValueError(f'tls_worker_exit_{os.waitstatus_to_exitcode(status)}')
+                raise ValueError(f'tls_worker_exit_{os.waitstatus_to_exitcode(status)}{kind}')
             require(0 < len(body) <= limit)
             return body
 
@@ -598,7 +661,22 @@ def inside():
         run(IP, 'link', 'set', 'wg0', 'mtu', '1280', 'up')
         run(IP, 'route', 'add', '1.1.1.1/32', 'dev', 'wg0')
         stage = 'tunnel handshake'
-        require(observed_exit(True) != host_exit)
+        try:
+            tunnel_exit = observed_exit(True)
+        except Exception as exc:
+            reason = type(exc).__name__ + (
+                f' errno={exc.errno}' if isinstance(getattr(exc, 'errno', None), int) else '')
+            if re.fullmatch(r'[a-z0-9_ ]{1,40}', str(exc)):
+                reason += f' {exc}'  # fixed internal tokens only, never remote data
+            # Distinguish a dead WireGuard peer from a failed HTTPS probe without
+            # printing keys, endpoints, or addresses: only the handshake age is read.
+            stage = ('tunnel handshake (no WireGuard handshake from peer)'
+                     if not _wg_handshake_seen() else
+                     f'tunnel handshake (WireGuard up, exit probe failed: {reason})')
+            raise
+        if tunnel_exit == host_exit:
+            stage = 'tunnel handshake (tunnel exit equals host exit)'
+        require(tunnel_exit != host_exit)
         if mode == 'probe':
             print('distinct tunnel exit verified', flush=True)
 
@@ -646,8 +724,11 @@ def inside():
         require(_recv_framed(control, 16) == b'midcut')
         stage = 'mid-transfer kill switch'
 
+        severed = []
+
         def _sever_mid_transfer():
             require(relay.poll() is None)
+            severed.append(True)
             _obs_cmd(obs_sock, b'PHASE carrier_stopped')
             relay.kill()
             relay.wait()
@@ -658,19 +739,29 @@ def inside():
                 addr,
                 HOST,
                 STREAM_PATH,
-                MAX_DOWNLOAD_BYTES,
+                STREAM_LIMIT,
                 on_first_chunk=_sever_mid_transfer,
             )
             wipe_bytearray(leaked)
         except ValueError:
             aborted = True
-        require(aborted)
+        # An early refusal (status, length, TLS) must not count: the carrier has to be
+        # cut after the first body chunk and the relay must be gone.
+        stage = 'mid-transfer kill switch (carrier was not cut mid-stream)'
+        require(aborted and severed == [True] and relay.poll() is not None)
+        stage = 'mid-transfer kill switch'
         print('mid-transfer carrier loss aborted TLS stream with zero partial delivery', flush=True)
 
         with socket.socket() as loss_probe:
             loss_probe.settimeout(0.2)
+            time.sleep(0.3)  # let packets the relay forwarded before it died drain
+            rx0 = _wg_rx_packets()
+            probe_rc = loss_probe.connect_ex((addr, 443))
+            rx1 = _wg_rx_packets()
+            stage = (f'mid-transfer kill switch (unbound reconnect rc={errno.errorcode.get(probe_rc, probe_rc)}'
+                     f', wg0 rx packets during probe={rx1 - rx0})')
             require(
-                loss_probe.connect_ex((addr, 443))
+                probe_rc
                 in (
                     errno.EAGAIN,
                     errno.ENETUNREACH,
@@ -678,7 +769,10 @@ def inside():
                     errno.ETIMEDOUT,
                     errno.ECONNREFUSED,
                 )
+                # No decrypted packet may arrive once the only carrier is gone.
+                and rx1 == rx0
             )
+        stage = 'mid-transfer kill switch'
         print('carrier stopped; unbound reconnect failed', flush=True)
 
         started = time.monotonic_ns()

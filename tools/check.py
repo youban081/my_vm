@@ -80,6 +80,15 @@ def main(native: bool = False) -> None:
         subprocess.run(['/usr/bin/gcc','-std=c23','-Os','-Wall','-Wextra','-Werror',
                         '-Wconversion','-Wshadow','-Wformat=2','-fanalyzer','-fPIC','-c',
                         'tools/download_guard.c','-o','/dev/null'],cwd=ROOT,check=True)
+        tls = ROOT / '.cache/guest-tls-root'
+        if (tls / 'usr/include/mbedtls/ssl.h').exists():
+            # In-guest TLS client: syntax and static analysis against the pinned headers.
+            subprocess.run(['/usr/bin/gcc','-std=c23','-Os','-Wall','-Wextra','-Werror',
+                            '-Wconversion','-Wshadow','-Wformat=2','-fanalyzer','-I',
+                            str(tls / 'usr/include'),'-c','guest/apps/tls-probe.c','-o',
+                            '/dev/null'],cwd=ROOT,check=True)
+        else:
+            print('guest TLS client check skipped: run make test-guest-tls to fetch verified headers')
         subprocess.run([sys.executable, "tools/check_native.py"], cwd=ROOT, check=True)
     print("Validation passed: Python tests, Rust checks and 26 CLI refusal/schema/usage cases")
 
