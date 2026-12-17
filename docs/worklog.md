@@ -65,3 +65,12 @@
 - **검사**: 로컬 사용자명·호스트명·홈 경로, 이메일 형식, VPN 제공처 이름, 개인키·토큰 패턴(`BEGIN PRIVATE`, `ghp_`, `github_pat`, `sk-`, `AKIA`), WireGuard 키 형식(44자 base64), IPv4 리터럴, 1 MB 이상 파일과 실행 파일·압축 파일, 커밋 작성자 정보.
 - **결과**: 실제 개인정보·인증정보 없음. 이메일은 kernel.org 서명 키 담당자 공개 주소뿐이다. WireGuard 키는 시험용 가짜 값이다. IP는 문서용·사설·공개 DNS·Ubuntu 아카이브 주소다. 다운로드 시험의 터널 주소 예시 `10.64.0.2`는 특정 VPN 제공처를 연상시킬 수 있어 중립 값 `10.0.0.2`로 바꿨다. 커밋 작성자는 GitHub 계정명과 noreply 주소다. `target/`, `.tools/`, `.cache/`, `.state/`, 비공개 docs는 `.gitignore`로 제외된다.
 - 공개 범위: 이번 계획과 작업 로그는 개인정보 없이 작성해 `.gitignore` 허용 목록에 추가했다. 나머지 docs는 기존 정책대로 비공개다.
+
+### 9. GitHub 반영
+
+- 사용자 승인에 따라 커밋 `3c74f0e`를 main에 fast-forward로 푸시했다(이전 원격 main `55aa989`). GitHub API로 원격 main이 `3c74f0e`임을 확인했다.
+- 사용자 승인에 따라 저장소의 Private vulnerability reporting을 켰다(API 확인 `enabled: true`). SECURITY.md의 신고 링크가 이제 동작한다.
+
+### 10. 계획 변경: 24시간 퍼징 재실행 제외
+
+- 사용자 지시로 24시간 퍼징은 다시 실행하지 않는다. 계획의 "남기는 항목" 표에 반영했다. 기존 결과(8/288 미완료)는 그대로 미완료로 둔다. 다음 순서는 게스트 내부 TLS와 실제 VPN 재시험이다.
