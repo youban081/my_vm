@@ -10,6 +10,7 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+pub use zeroize::Zeroize;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const CONTROLLER_MEMORY: u64 = 64 * 1024 * 1024;

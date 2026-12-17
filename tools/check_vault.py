@@ -184,7 +184,7 @@ class VaultTests(unittest.TestCase):
     def test_password_rotation_fails_closed_if_commit_fails_after_replace(self):
         self.v.save_note('persist.txt', 'must-survive')
         rotated_pw = secrets.token_urlsafe(24)
-        with patch.object(self.v.custody, 'commit_master', side_effect=OSError('custody lost')):
+        with patch.object(self.v.custody, 'commit_password', side_effect=OSError('custody lost')):
             with self.assertRaises(OSError):
                 self.v.change_password(self.password, rotated_pw)
         # Vault must be locked fail-closed instead of staying open with stale salt/key.
@@ -197,17 +197,20 @@ class VaultTests(unittest.TestCase):
 
     def test_custody_rejects_unauthenticated_rotation_and_locks_out(self):
         self.v.save_note('guard.txt', 'sealed')
-        bad_key = bytearray(b'\x11' * 32)
-        new_key = bytearray(b'\x22' * 32)
-        # Direct Q and P with wrong current master key must fail with InvalidTag.
+        bad_pw = 'wrong-password-for-custody'
+        new_pw = 'rotated-password-for-custody'
+        new_salt = b'\x22' * 16
+        # Direct Q and P with wrong current password must fail with InvalidTag.
         with self.assertRaises(InvalidTag):
-            self.v.custody.seal_catalog_with_key(bad_key, new_key, b'VMFOLDER2' + self.v.salt, self.v.items)
+            self.v.custody.seal_catalog_with_password(
+                bad_pw, self.v.salt, new_pw, new_salt, b'VMFOLDER2' + new_salt, self.v.items
+            )
         with self.assertRaises(InvalidTag):
-            self.v.custody.commit_master(bad_key, bytearray(b'\x33' * 32))
+            self.v.custody.commit_password(bad_pw, self.v.salt, new_pw, new_salt)
         # Five total auth failures must wipe and terminate custody fail-closed.
         for _ in range(3):
             with self.assertRaises((InvalidTag, ValueError, OSError)):
-                self.v.custody.verify_master(bytearray(b'\x44' * 32))
+                self.v.custody.verify_password(bad_pw, self.v.salt)
         with self.assertRaises((ValueError, OSError)):
             self.v.custody.new_key()
 

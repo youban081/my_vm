@@ -42,10 +42,19 @@ def _wipe(buf):
         ctypes.memset((ctypes.c_char * len(buf)).from_buffer(buf), 0, len(buf))
 
 
-def _derive_raw_key(password, salt):
-    if not 12 <= len(password) <= 256:
+def _encode_password(password):
+    if not isinstance(password, str) or not 12 <= len(password) <= 256:
         raise ValueError('password length')
     pw = bytearray(password.encode('utf-8'))
+    if len(pw) > 1024:
+        _wipe(pw)
+        raise ValueError('password length')
+    return pw
+
+
+def _derive_raw_key(password, salt):
+    """Legacy VMFOLDER1-only KDF helper."""
+    pw = _encode_password(password)
     try:
         raw = Argon2id(
             salt=salt, length=32, iterations=2, lanes=1, memory_cost=19456
@@ -66,9 +75,12 @@ def _recv_exact(sock, n):
 
 
 class CustodyClient:
-    """Isolated Rust helper holding all vault keys in mlock/MADV_DONTDUMP memory."""
+    """Isolated Rust helper holding all vault KDF, master, and item keys in mlock/MADV_DONTDUMP memory."""
 
-    def __init__(self, master_key_ba):
+    def __init__(self, password, salt):
+        if len(salt) != 16:
+            raise ValueError('salt length')
+        pw = _encode_password(password)
         self.sock, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(5)
         self.proc = None
@@ -83,23 +95,24 @@ class CustodyClient:
                 start_new_session=True,
             )
         except BaseException:
+            _wipe(pw)
             self.sock.close()
             raise
         finally:
             child.close()
         self.pid = self.proc.pid
         try:
-            if len(master_key_ba) != 32:
-                raise ValueError('master key length')
-            frame = bytearray(33)
-            frame[0] = ord('I')
-            frame[1:] = master_key_ba
+            frame = bytearray(19 + len(pw))
+            frame[0] = ord('K')
+            frame[1:17] = salt
+            struct.pack_into('>H', frame, 17, len(pw))
+            frame[19:] = pw
             self._call_secret(frame)
         except BaseException:
             self.close()
             raise
         finally:
-            _wipe(master_key_ba)
+            _wipe(pw)
 
     def _read_reply(self):
         rlen = struct.unpack('>I', _recv_exact(self.sock, 4))[0]
@@ -146,17 +159,19 @@ class CustodyClient:
     def remove_key(self, ref_hex):
         self._call(b'R' + bytes.fromhex(ref_hex))
 
-    def verify_master(self, key_ba, *, wipe=True):
+    def verify_password(self, password, salt):
+        if len(salt) != 16:
+            raise ValueError('salt length')
+        pw = _encode_password(password)
         try:
-            if len(key_ba) != 32:
-                raise ValueError('master key length')
-            frame = bytearray(33)
+            frame = bytearray(19 + len(pw))
             frame[0] = ord('V')
-            frame[1:] = key_ba
+            frame[1:17] = salt
+            struct.pack_into('>H', frame, 17, len(pw))
+            frame[19:] = pw
             self._call_secret(frame)
         finally:
-            if wipe:
-                _wipe(key_ba)
+            _wipe(pw)
 
     def _pack_catalog_entries(self, header, entries):
         parts = [header, struct.pack('>H', len(entries))]
@@ -170,28 +185,37 @@ class CustodyClient:
     def seal_catalog(self, header, entries):
         return self._call(b'S' + self._pack_catalog_entries(header, entries))
 
-    def seal_catalog_with_key(self, cur_key_ba, new_key_ba, header, entries):
-        if len(cur_key_ba) != 32 or len(new_key_ba) != 32:
-            raise ValueError('master key length')
+    def _build_rotation_frame(self, cmd, cur_salt, new_salt, cur_pw, new_pw, extra=b''):
+        if len(cur_salt) != 16 or len(new_salt) != 16:
+            raise ValueError('salt length')
+        cpw = _encode_password(cur_pw)
+        try:
+            npw = _encode_password(new_pw)
+            try:
+                frame = bytearray(37 + len(cpw) + len(npw) + len(extra))
+                frame[0] = ord(cmd)
+                frame[1:17] = cur_salt
+                frame[17:33] = new_salt
+                struct.pack_into('>HH', frame, 33, len(cpw), len(npw))
+                off = 37 + len(cpw)
+                frame[37:off] = cpw
+                frame[off:off + len(npw)] = npw
+                if extra:
+                    frame[off + len(npw):] = extra
+                return frame
+            finally:
+                _wipe(npw)
+        finally:
+            _wipe(cpw)
+
+    def seal_catalog_with_password(self, cur_pw, cur_salt, new_pw, new_salt, header, entries):
         packed = self._pack_catalog_entries(header, entries)
-        frame = bytearray(65 + len(packed))
-        frame[0] = ord('Q')
-        frame[1:33] = cur_key_ba
-        frame[33:65] = new_key_ba
-        frame[65:] = packed
+        frame = self._build_rotation_frame('Q', cur_salt, new_salt, cur_pw, new_pw, packed)
         return self._call_secret(frame)
 
-    def commit_master(self, cur_key_ba, new_key_ba):
-        try:
-            if len(cur_key_ba) != 32 or len(new_key_ba) != 32:
-                raise ValueError('master key length')
-            frame = bytearray(65)
-            frame[0] = ord('P')
-            frame[1:33] = cur_key_ba
-            frame[33:65] = new_key_ba
-            self._call_secret(frame)
-        finally:
-            _wipe(new_key_ba)
+    def commit_password(self, cur_pw, cur_salt, new_pw, new_salt):
+        frame = self._build_rotation_frame('P', cur_salt, new_salt, cur_pw, new_pw)
+        self._call_secret(frame)
 
     def open_catalog(self, header, body):
         raw = self._call(b'O' + header + body)
@@ -323,7 +347,7 @@ class Vault:
                     raise FileExistsError('existing folder')
                 self.salt = secrets.token_bytes(16)
                 self.version = 2
-                self.custody = CustodyClient(_derive_raw_key(password, self.salt))
+                self.custody = CustodyClient(password, self.salt)
                 self.key = True
                 self._commit({})
                 return
@@ -335,7 +359,7 @@ class Vault:
                 if not start + 28 <= len(raw) <= INDEX_LIMIT:
                     raise ValueError('invalid catalog')
                 self.salt = raw[len(MAGIC):start]
-                self.custody = CustodyClient(_derive_raw_key(password, self.salt))
+                self.custody = CustodyClient(password, self.salt)
                 self.key = True
                 items = self.custody.open_catalog(raw[:start], raw[start:])
                 for name, record in items.items():
@@ -577,51 +601,44 @@ class Vault:
             self.custody.remove_key(ref)
 
     def change_password(self, old_password, new_password):
-        """Atomically rotate the vault master key inside Rust custody without exposing item keys."""
+        """Atomically rotate the vault master key inside Rust custody without exposing keys or KDF output."""
         self._require()
         if self.version != 2:
             raise ValueError('password rotation requires VMFOLDER2')
         if old_password == new_password:
             raise ValueError('new password must differ from current password')
+        _encode_password(new_password)
         # Verify old password in constant time inside Rust custody before deriving new key.
-        old_key = _derive_raw_key(old_password, self.salt)
+        self.custody.verify_password(old_password, self.salt)
+        new_salt = secrets.token_bytes(16)
+        new_header = MAGIC + new_salt
+        sealed = new_header + self.custody.seal_catalog_with_password(
+            old_password, self.salt, new_password, new_salt, new_header, self.items
+        )
+        if len(sealed) > INDEX_LIMIT:
+            raise ValueError('catalog quota')
+        temp = self.path / ('.new-' + secrets.token_hex(16))
+        replaced = False
         try:
-            self.custody.verify_master(old_key, wipe=False)
-            new_salt = secrets.token_bytes(16)
-            new_key = _derive_raw_key(new_password, new_salt)
-            try:
-                new_header = MAGIC + new_salt
-                sealed = new_header + self.custody.seal_catalog_with_key(
-                    old_key, new_key, new_header, self.items
-                )
-                if len(sealed) > INDEX_LIMIT:
-                    raise ValueError('catalog quota')
-                temp = self.path / ('.new-' + secrets.token_hex(16))
-                replaced = False
+            with create_file(temp) as f:
                 try:
-                    with create_file(temp) as f:
-                        try:
-                            f.write(sealed)
-                            f.flush()
-                            os.fsync(f.fileno())
-                            os.replace(temp, self.path / INDEX)
-                            replaced = True
-                            os.fsync(self.lock_fd)
-                        finally:
-                            temp.unlink(missing_ok=True)
-                    # Only swap active master key in custody after atomic disk commit succeeds.
-                    self.custody.commit_master(old_key, new_key)
-                except BaseException:
-                    # If the on-disk catalog already switched to new_key/new_salt, fail closed
-                    # rather than leaving the vault open with stale in-memory salt/key state.
-                    if replaced:
-                        self.lock()
-                    raise
-                self.salt = new_salt
-            finally:
-                _wipe(new_key)
-        finally:
-            _wipe(old_key)
+                    f.write(sealed)
+                    f.flush()
+                    os.fsync(f.fileno())
+                    os.replace(temp, self.path / INDEX)
+                    replaced = True
+                    os.fsync(self.lock_fd)
+                finally:
+                    temp.unlink(missing_ok=True)
+            # Only swap active master key in custody after atomic disk commit succeeds.
+            self.custody.commit_password(old_password, self.salt, new_password, new_salt)
+        except BaseException:
+            # If the on-disk catalog already switched to new_key/new_salt, fail closed
+            # rather than leaving the vault open with stale in-memory salt/key state.
+            if replaced:
+                self.lock()
+            raise
+        self.salt = new_salt
 
     def security_status(self):
         """Return live key-custody attestation and vault storage metrics."""

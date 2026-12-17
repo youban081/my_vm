@@ -1,7 +1,8 @@
 //! Isolated vault key-custody daemon. All master and per-item keys live strictly
 //! inside mlock'd, MADV_DONTDUMP, zero-on-drop memory — never in Python/GTK heap.
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::{AeadInPlace, ChaCha20Poly1305, KeyInit, Nonce, Tag};
-use host_security::{LockedBytes, Result, random_bytes, zeroize_slice};
+use host_security::{LockedBytes, Result, Zeroize, random_bytes, zeroize_slice};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CHUNK: usize = 65536;
@@ -11,6 +12,68 @@ const CATALOG_HEADER: usize = 25; // MAGIC(9) + salt(16)
 const MAX_CATALOG_BYTES: usize = 512 * 1024;
 const MAX_REPLY_BYTES: usize = MAX_CATALOG_BYTES + 64;
 const MAX_AUTH_FAILURES: u32 = 5;
+const MIN_PW_CHARS: usize = 12;
+const MAX_PW_CHARS: usize = 256;
+
+fn derive_master_key(password: &[u8], salt: &[u8]) -> Result<LockedBytes> {
+    if salt.len() != 16 {
+        return Err("invalid salt length".into());
+    }
+    let text = std::str::from_utf8(password).map_err(|_| "invalid password encoding")?;
+    let chars = text.chars().count();
+    if !(MIN_PW_CHARS..=MAX_PW_CHARS).contains(&chars) {
+        return Err("invalid password length".into());
+    }
+    let params = Params::new(19456, 2, 1, Some(32)).map_err(|_| "invalid kdf params")?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.clone());
+    let mut blocks = vec![Block::default(); params.block_count()];
+    let mut key = LockedBytes::new(32)?;
+    let res = argon2.hash_password_into_with_memory(password, salt, key.bytes_mut(), &mut blocks);
+    blocks.zeroize();
+    res.map_err(|_| "kdf failed")?;
+    Ok(key)
+}
+
+fn parse_pw_frame(body: &[u8]) -> Option<(&[u8], &[u8])> {
+    if body.len() < 18 {
+        return None;
+    }
+    let salt = &body[..16];
+    let pw_len = u16::from_be_bytes(body[16..18].try_into().unwrap()) as usize;
+    if body.len() != 18 + pw_len {
+        return None;
+    }
+    Some((salt, &body[18..]))
+}
+
+struct RotationFrame<'a> {
+    cur_salt: &'a [u8],
+    new_salt: &'a [u8],
+    cur_pw: &'a [u8],
+    new_pw: &'a [u8],
+    rest: &'a [u8],
+}
+
+fn parse_rotation_frame(body: &[u8]) -> Option<RotationFrame<'_>> {
+    if body.len() < 36 {
+        return None;
+    }
+    let cur_salt = &body[..16];
+    let new_salt = &body[16..32];
+    let cur_len = u16::from_be_bytes(body[32..34].try_into().unwrap()) as usize;
+    let new_len = u16::from_be_bytes(body[34..36].try_into().unwrap()) as usize;
+    let needed = 36usize.checked_add(cur_len)?.checked_add(new_len)?;
+    if body.len() < needed {
+        return None;
+    }
+    Some(RotationFrame {
+        cur_salt,
+        new_salt,
+        cur_pw: &body[36..36 + cur_len],
+        new_pw: &body[36 + cur_len..needed],
+        rest: &body[needed..],
+    })
+}
 
 trait OutBuf {
     fn clear(&mut self);
@@ -398,7 +461,8 @@ impl Custody {
             return (Reply::Error, false);
         };
         match cmd {
-            // Init master key (once per custody process).
+            // Init master key from raw 32-byte key (unit test helper) or password+salt ('K').
+            #[cfg(test)]
             b'I' => {
                 if self.master.is_some() || body.len() != 32 {
                     out.push(b'E');
@@ -409,6 +473,24 @@ impl Custody {
                     return (Reply::Error, false);
                 };
                 key.bytes_mut().copy_from_slice(body);
+                self.master = Some(key);
+                out.push(b'K');
+                (Reply::Ok, false)
+            }
+            // Init master key inside locked custody via Argon2id: [salt(16), pw_len(u16 BE), pw].
+            b'K' => {
+                if self.master.is_some() {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                }
+                let Some((salt, pw)) = parse_pw_frame(body) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                let Ok(key) = derive_master_key(pw, salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
                 self.master = Some(key);
                 out.push(b'K');
                 (Reply::Ok, false)
@@ -567,13 +649,21 @@ impl Custody {
                 zeroize_slice(&mut key_copy);
                 res
             }
-            // Constant-time verification of current master key before password rotation.
+            // Constant-time verification of current password via Argon2id before rotation.
             b'V' => {
-                if self.master.is_none() || body.len() != 32 {
+                if self.master.is_none() {
                     out.push(b'E');
                     return (Reply::Error, false);
                 }
-                let (ok, should_exit) = self.verify_master_ct(body);
+                let Some((salt, pw)) = parse_pw_frame(body) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                let Ok(candidate) = derive_master_key(pw, salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                let (ok, should_exit) = self.verify_master_ct(candidate.bytes());
                 if ok {
                     out.push(b'K');
                     (Reply::Ok, false)
@@ -582,39 +672,64 @@ impl Custody {
                     (Reply::AuthFailed, should_exit)
                 }
             }
-            // Preview-seal catalog under a candidate new master key without mutating self.master.
-            // Requires current 32-byte master key proof first to prevent key-exfiltration oracle.
-            // Format: [cur_master(32), new_master(32), header(25), count(2), entries...]
+            // Preview-seal catalog under a candidate new password without mutating self.master.
+            // Format: [cur_salt(16), new_salt(16), cur_len(u16), new_len(u16), cur_pw, new_pw, catalog...]
             b'Q' => {
-                if self.master.is_none() || body.len() < 64 + CATALOG_HEADER + 2 {
+                if self.master.is_none() {
                     out.push(b'E');
                     return (Reply::Error, false);
                 }
-                let (ok, should_exit) = self.verify_master_ct(&body[..32]);
-                if !ok {
-                    out.push(b'T');
-                    return (Reply::AuthFailed, should_exit);
-                }
-                self.seal_catalog_with_key(&body[32..64], &body[64..], out)
-            }
-            // Commit rotated master key into locked memory and wipe previous master key.
-            // Requires current 32-byte master key proof first.
-            // Format: [cur_master(32), new_master(32)]
-            b'P' => {
-                if self.master.is_none() || body.len() != 64 {
-                    out.push(b'E');
-                    return (Reply::Error, false);
-                }
-                let (ok, should_exit) = self.verify_master_ct(&body[..32]);
-                if !ok {
-                    out.push(b'T');
-                    return (Reply::AuthFailed, should_exit);
-                }
-                let Ok(mut next_key) = LockedBytes::new(32) else {
+                let Some(rot) = parse_rotation_frame(body) else {
                     out.push(b'E');
                     return (Reply::Error, false);
                 };
-                next_key.bytes_mut().copy_from_slice(&body[32..64]);
+                if rot.rest.len() < CATALOG_HEADER + 2 {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                }
+                let Ok(cur_key) = derive_master_key(rot.cur_pw, rot.cur_salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                let (ok, should_exit) = self.verify_master_ct(cur_key.bytes());
+                if !ok {
+                    out.push(b'T');
+                    return (Reply::AuthFailed, should_exit);
+                }
+                let Ok(new_key) = derive_master_key(rot.new_pw, rot.new_salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                self.seal_catalog_with_key(new_key.bytes(), rot.rest, out)
+            }
+            // Commit rotated password into locked memory and wipe previous master key.
+            // Format: [cur_salt(16), new_salt(16), cur_len(u16), new_len(u16), cur_pw, new_pw]
+            b'P' => {
+                if self.master.is_none() {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                }
+                let Some(rot) = parse_rotation_frame(body) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                if !rot.rest.is_empty() {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                }
+                let Ok(cur_key) = derive_master_key(rot.cur_pw, rot.cur_salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
+                let (ok, should_exit) = self.verify_master_ct(cur_key.bytes());
+                if !ok {
+                    out.push(b'T');
+                    return (Reply::AuthFailed, should_exit);
+                }
+                let Ok(next_key) = derive_master_key(rot.new_pw, rot.new_salt) else {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                };
                 if let Some(mut old) = self.master.replace(next_key) {
                     old.wipe();
                 }
@@ -718,13 +833,41 @@ pub fn custody_main() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn pw_req(cmd: u8, salt: &[u8; 16], pw: &[u8]) -> Vec<u8> {
+        let mut req = vec![cmd];
+        req.extend_from_slice(salt);
+        req.extend_from_slice(&(pw.len() as u16).to_be_bytes());
+        req.extend_from_slice(pw);
+        req
+    }
+
+    fn rot_req(
+        cmd: u8,
+        cur_salt: &[u8; 16],
+        new_salt: &[u8; 16],
+        cur_pw: &[u8],
+        new_pw: &[u8],
+        extra: &[u8],
+    ) -> Vec<u8> {
+        let mut req = vec![cmd];
+        req.extend_from_slice(cur_salt);
+        req.extend_from_slice(new_salt);
+        req.extend_from_slice(&(cur_pw.len() as u16).to_be_bytes());
+        req.extend_from_slice(&(new_pw.len() as u16).to_be_bytes());
+        req.extend_from_slice(cur_pw);
+        req.extend_from_slice(new_pw);
+        req.extend_from_slice(extra);
+        req
+    }
+
     #[test]
     fn custody_roundtrip_and_zero_key_exposure() {
         let mut c = Custody::new().unwrap();
         let mut out = Vec::new();
-        let master = [0x42u8; 32];
-        let mut init = vec![b'I'];
-        init.extend_from_slice(&master);
+        let salt = [0x77u8; 16];
+        let pw = b"correct-horse-battery-staple";
+        let bad_pw = b"wrong-horse-battery-staple!!";
+        let init = pw_req(b'K', &salt, pw);
         assert_eq!(c.handle(&init, &mut out), (Reply::Ok, false));
         // Second init rejected.
         assert_eq!(c.handle(&init, &mut out), (Reply::Error, false));
@@ -806,65 +949,52 @@ mod tests {
         open.extend_from_slice(&sealed);
         assert_eq!(c2.handle(&open, &mut out), (Reply::Ok, false));
         assert!(!out.windows(32).any(|w| w == key_copy.as_slice()));
-        assert!(!out.windows(32).any(|w| w == master.as_slice()));
+        assert!(!out.windows(16).any(|w| w == &pw[..16]));
         // Opened items are read-only; encryption must fail.
         assert_eq!(c2.handle(&enc_req, &mut out), (Reply::Error, false));
         // Reopened custody decrypts original chunk identically.
         assert_eq!(c2.handle(&dec_req, &mut out), (Reply::Ok, false));
         assert_eq!(&out[1..], b"hello world");
 
-        // Wrong master key fails auth.
+        // Wrong password fails auth.
         let mut c3 = Custody::new().unwrap();
-        let mut wrong = vec![b'I'];
-        wrong.extend_from_slice(&[0x43u8; 32]);
+        let wrong = pw_req(b'K', &salt, bad_pw);
         assert_eq!(c3.handle(&wrong, &mut out), (Reply::Ok, false));
         assert_eq!(c3.handle(&open, &mut out), (Reply::AuthFailed, false));
 
-        // Verify master key (constant-time), authenticated preview-seal, and authenticated commit.
-        let mut verify_ok = vec![b'V'];
-        verify_ok.extend_from_slice(&master);
+        // Verify password (constant-time), authenticated preview-seal, and authenticated commit.
+        let verify_ok = pw_req(b'V', &salt, pw);
         assert_eq!(c2.handle(&verify_ok, &mut out), (Reply::Ok, false));
-        let mut verify_bad = vec![b'V'];
-        verify_bad.extend_from_slice(&[0x43u8; 32]);
+        let verify_bad = pw_req(b'V', &salt, bad_pw);
         assert_eq!(c2.handle(&verify_bad, &mut out), (Reply::AuthFailed, false));
 
-        let new_master = [0x99u8; 32];
+        let new_salt = [0x88u8; 16];
+        let new_pw = b"rotated-horse-battery-staple";
         let mut new_header = [0u8; 25];
         new_header[..9].copy_from_slice(MAGIC);
-        new_header[9..25].copy_from_slice(&[0x88; 16]);
-        // Unauthenticated Q (wrong current master) MUST fail!
-        let mut bad_preview = vec![b'Q'];
-        bad_preview.extend_from_slice(&[0x43u8; 32]);
-        bad_preview.extend_from_slice(&new_master);
-        bad_preview.extend_from_slice(&new_header);
-        bad_preview.extend_from_slice(&seal[1 + CATALOG_HEADER..]);
+        new_header[9..25].copy_from_slice(&new_salt);
+        let mut catalog_tail = new_header.to_vec();
+        catalog_tail.extend_from_slice(&seal[1 + CATALOG_HEADER..]);
+        // Unauthenticated Q (wrong current password) MUST fail!
+        let bad_preview = rot_req(b'Q', &salt, &new_salt, bad_pw, new_pw, &catalog_tail);
         assert_eq!(
             c2.handle(&bad_preview, &mut out),
             (Reply::AuthFailed, false)
         );
 
-        let mut preview = vec![b'Q'];
-        preview.extend_from_slice(&master);
-        preview.extend_from_slice(&new_master);
-        preview.extend_from_slice(&new_header);
-        preview.extend_from_slice(&seal[1 + CATALOG_HEADER..]);
+        let preview = rot_req(b'Q', &salt, &new_salt, pw, new_pw, &catalog_tail);
         assert_eq!(c2.handle(&preview, &mut out), (Reply::Ok, false));
         let rotated_sealed = out[1..].to_vec();
-        // Before commit, old master is still active; unauthenticated P MUST fail!
-        let mut bad_commit = vec![b'P'];
-        bad_commit.extend_from_slice(&[0x43u8; 32]);
-        bad_commit.extend_from_slice(&new_master);
+        // Before commit, old password is still active; unauthenticated P MUST fail!
+        let bad_commit = rot_req(b'P', &salt, &new_salt, bad_pw, new_pw, &[]);
         assert_eq!(c2.handle(&bad_commit, &mut out), (Reply::AuthFailed, false));
         assert_eq!(c2.handle(&verify_ok, &mut out), (Reply::Ok, false));
 
-        let mut commit = vec![b'P'];
-        commit.extend_from_slice(&master);
-        commit.extend_from_slice(&new_master);
+        let commit = rot_req(b'P', &salt, &new_salt, pw, new_pw, &[]);
         assert_eq!(c2.handle(&commit, &mut out), (Reply::Ok, false));
-        // After commit, old master fails verification and new master succeeds.
+        // After commit, old password fails verification and new password succeeds.
         assert_eq!(c2.handle(&verify_ok, &mut out), (Reply::AuthFailed, false));
-        let mut verify_new = vec![b'V'];
-        verify_new.extend_from_slice(&new_master);
+        let verify_new = pw_req(b'V', &new_salt, new_pw);
         assert_eq!(c2.handle(&verify_new, &mut out), (Reply::Ok, false));
 
         // 5 consecutive auth failures wipe custody and force exit.
@@ -879,10 +1009,9 @@ mod tests {
         }
         assert!(c_lockout.master.is_none());
 
-        // Rotated catalog opens under new_master and decrypts existing item identically.
+        // Rotated catalog opens under new_pw and decrypts existing item identically.
         let mut c4 = Custody::new().unwrap();
-        let mut init_new = vec![b'I'];
-        init_new.extend_from_slice(&new_master);
+        let init_new = pw_req(b'K', &new_salt, new_pw);
         assert_eq!(c4.handle(&init_new, &mut out), (Reply::Ok, false));
         let mut open_new = vec![b'O'];
         open_new.extend_from_slice(&new_header);

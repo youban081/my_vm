@@ -1,10 +1,10 @@
 {
-  "notice_sha256": "ec293ecae10a55a9fa80b79723263abe8404924140b7c2f9c0a2ea7ac81217fa",
-  "notice_bytes": 463049,
+  "notice_sha256": "455e7b6e4aadaa79c29c8d5343cb55ce1535292cf9906c2fe80d31479dabb6c4",
+  "notice_bytes": 466026,
   "ubuntu_inputs": 110,
-  "cargo_inputs": 25,
-  "groups": 138,
-  "unique_texts": 150,
+  "cargo_inputs": 28,
+  "groups": 141,
+  "unique_texts": 153,
   "source_archive_sha256": "ca984b1e5880379da1dc749383cf66b40a78d81b67ad8e5a5e827147fbd5519d",
   "source_archive_bytes": 35969362,
   "runtime_artifacts": [
@@ -81,8 +81,8 @@
     {
       "name": "vmctl",
       "relpath": "target/release/vmctl",
-      "bytes": 695496,
-      "sha256": "e54cf2ae3fd08406f6545d2343e91d9b62c6d7a9a98d3bf1ba19093f123ee28f",
+      "bytes": 720888,
+      "sha256": "aad6f3c9d3801d53019d5fa3dd9bfce2e1128c8f0e30c12a58f3a2c619952cbe",
       "matches_manifest": true
     }
   ],
