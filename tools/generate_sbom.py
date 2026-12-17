@@ -242,6 +242,24 @@ def build_sbom(workspace, external, kernel, ubuntu_pkgs, artifacts):
                 {'name': 'my_vm:bytes', 'value': str(art['bytes'])},
             ],
         })
+    upstream_tls = ROOT / 'config/guest-tls-upstream.json'
+    if upstream_tls.exists():
+        u = json.loads(upstream_tls.read_text(encoding='utf-8'))
+        archive = ROOT / '.cache/guest-tls-packages' / u['archive']
+        if archive.is_file() and sha256_file(archive) != u['sha256']:
+            raise ValueError('mbedtls upstream archive hash mismatch')
+        components.append({
+            'type': 'library',
+            'bom-ref': f"pkg:generic/{u['name']}@{u['version']}",
+            'name': u['name'],
+            'version': u['version'],
+            'hashes': [{'alg': 'SHA-256', 'content': u['sha256']}],
+            'externalReferences': [{'type': 'distribution', 'url': u['url']}],
+            'properties': [
+                {'name': 'my_vm:role', 'value': 'in-guest-tls-static-library'},
+                {'name': 'my_vm:resolves', 'value': ','.join(u.get('resolves', []))},
+            ],
+        })
 
     return {
         'bomFormat': 'CycloneDX',

@@ -41,9 +41,13 @@
 - 실측: 서명된 Ubuntu resolute InRelease에 크기·SHA-256이 있는 33,457바이트 파일(8 KiB 통로로는 불가능한 크기)을 `tools/check_download_url_live.py`로 받아 해시 일치를 확인했다. `make test-download-vpn`에 포함했고 2회 연속 통과했다. 오프라인 종단 시험도 `secure-fetch-url`로 같은 거부 경로와 "봉투 없음"을 확인한다.
 - 게이트웨이의 제한된 TLS 처리기는 이제 출구 확인(1.1.1.1)과 DoH 이름 조회에만 쓴다. 이 둘은 고정 주소에 대한 게이트웨이 자체 점검이고 사용자 파일이 아니다.
 
+## 2026-12-17 후속 업그레이드 (Mbed TLS 3.6.6 및 1 MiB 청크 통로)
+
+- **CVE-2026-25835 해소**: 공식 GitHub 릴리스 `mbedtls-3.6.6.tar.bz2`(SHA-256 `8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a`, [config/guest-tls-upstream.json](../config/guest-tls-upstream.json))를 검증 후 `-Os -fstack-protector-strong -D_FORTIFY_SOURCE=3 -ffunction-sections -fdata-sections`로 정적 빌드해 이전 Ubuntu 3.6.5 패키지를 대체했다. 정적 클라이언트 크기가 813,480 B → **518,280 B**로, `download.cpio.xz`가 1,371,696 B → **1,259,640 B**로 줄었다.
+- **1 MiB 청크 다운로드 통로**: `tls-probe.c`의 `BODY_LIMIT`와 `download-init`의 `OUTPUT_MAX`를 **1 MiB**(1,048,576 B + 32 B SHA-256 꼬리표)로 확장하고, `backend-kvm`(`Mode::Download`)·`session-manager`·`download_gateway.py` 구간을 64 KiB `WOUT` 청크 전송으로 전환해 `SOCK_SEQPACKET` 기본 버퍼 한도(212 KiB)와 `RLIMIT_MEMLOCK` 제약을 안전하게 준수했다. `netsim` 하향 스트림 상한은 1.5 MiB, 프레임 상한은 8,192로 조정했다.
+
 ## 남은 일
 
-- CVE-2026-25835: 해결로 표시하지 않는다. `tools/check_guest_tls_updates.py`(`make test-guest-tls`에서 보고만 함, 종료 코드 3 = 새 버전 있음)가 이 컴퓨터의 resolute·updates·security 색인에서 더 새 패키지가 보이면 알린다. 보이면 `tools/prepare_guest_tls.py`로 서명 체인을 검증해 고정을 바꾼다.
 - 관측기 불변식 실패 1회(`wg_tcp_other`, `wg_unexpected_dst`)는 원인을 확인하지 못했다. 공유 VPN 출구로 들어온 요청하지 않은 패킷과 커널의 RST 응답이라는 가설에 맞춰 이 둘만 따로 센다(`wg_unsolicited_inbound`, `wg_rst_to_unsolicited`). 숨기지 않는다: 보고서(`unsolicited_inbound_packets`, `kernel_rst_to_unsolicited`)에 항상 기록하고, 0이 아니면 실행 출력에 "investigate if this repeats" 안내를 낸다. 우리 쪽에서 시작한 그 밖의 예상 밖 목적지나 포트는 여전히 실패다. 다시 나타나면 원인을 조사한다.
 
 고정 시험 대상과 GUI의 사용자 URL 다운로드 모두 게스트 내부 TLS로 동작한다. 범위는 한 VPN 프로필·한 네트워크에서의 실측이다.

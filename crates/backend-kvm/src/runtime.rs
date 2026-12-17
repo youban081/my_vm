@@ -839,6 +839,7 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     let mut intake = intake::Intake::new(match kind {
         Demo::Wow => intake::Mode::Wow,
         Demo::Wine => intake::Mode::Wine,
+        Demo::Download => intake::Mode::Download,
         _ => intake::Mode::Standard,
     });
     let mut display =

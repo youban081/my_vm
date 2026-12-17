@@ -36,7 +36,7 @@
 #ifndef CA_BUNDLE
 #define CA_BUNDLE "/etc/ssl/my_vm-ca-bundle.pem"
 #endif
-#define BODY_LIMIT (64 * 1024)
+#define BODY_LIMIT (1024 * 1024)
 #define HEADER_LIMIT 4096
 #define REQUEST_LIMIT 2304
 #define MOCK_HOST "example.test"
@@ -325,7 +325,7 @@ int main(int argc, char **argv) {
     int r;
     while ((r = mbedtls_ssl_handshake(&ssl)) != 0) {
         if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) {
-            rc = fail(mbedtls_ssl_get_verify_result(&ssl) ? "certificate" : "handshake");
+            rc = fail(r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ? "certificate" : "handshake");
             goto out;
         }
     }

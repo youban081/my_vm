@@ -1,13 +1,5 @@
 [
   {
-    "Package": "libmbedtls-dev",
-    "Version": "3.6.5-0.1ubuntu2",
-    "Filename": "pool/universe/m/mbedtls/libmbedtls-dev_3.6.5-0.1ubuntu2_amd64.deb",
-    "SHA256": "5f9edc3d5749261856cf7671ec7daba9fd453719b48b3403079da5f413f9a4c1",
-    "Size": "757934",
-    "suite": "resolute"
-  },
-  {
     "Package": "ca-certificates",
     "Version": "20261130ubuntu0.26.04.1",
     "Filename": "pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.26.04.1_all.deb",

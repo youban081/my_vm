@@ -135,6 +135,14 @@ def build():
     if not {'COPYING','LICENSES/preferred/GPL-2.0','LICENSES/exceptions/Linux-syscall-note'}.issubset(files):
         raise ValueError('kernel licenses')
     add('Linux',kernel['version'],'upstream',kernel['sha256'],files)
+    upstream_tls = ROOT / 'config/guest-tls-upstream.json'
+    if upstream_tls.exists():
+        u = json.loads(upstream_tls.read_text())
+        u_archive = ROOT / '.cache/guest-tls-packages' / u['archive']
+        if wine_sources.digest(u_archive) != u['sha256']:
+            raise ValueError('mbedtls upstream archive hash')
+        lic_path = ROOT / '.cache/guest-tls-root/usr/share/doc/mbedtls/LICENSE'
+        add('Mbed TLS', u['version'], 'upstream', u['sha256'], {'LICENSE': lic_path.read_bytes()})
     add('Common licenses',items['base-files'][0],'base-files',items['base-files'][1],common)
     for name,(version,checksum,_) in sorted(items.items()):
         add(name,version,'Ubuntu',checksum,{'copyright':docs[name]})

@@ -44,6 +44,11 @@ def verify_catalog(groups):
     orig=next(r for r in wine['files'] if '.orig.tar.' in r['path'])
     if not any(p['name']=='Wine' and p['version']==wine['version'] and p['sha256']==orig['sha256']
                for p in groups):raise ValueError('Wine mismatch')
+    upstream_tls=ROOT/'config/guest-tls-upstream.json'
+    if upstream_tls.exists():
+        u=json.loads(upstream_tls.read_text())
+        if not any(p['name']=='Mbed TLS' and p['version']==u['version'] and p['sha256']==u['sha256']
+                   for p in groups):raise ValueError('Mbed TLS mismatch')
 
 
 class NoticeTests(unittest.TestCase):

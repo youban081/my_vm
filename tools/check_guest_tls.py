@@ -72,10 +72,15 @@ def run_case(d, probe, host, tls_flag):
         with tcp:
             tcp.settimeout(None)  # blocking fd: the probe's transport expects blocking reads
             r, w = os.pipe()
-            # The probe writes plaintext to fd 3; map the pipe there with the shell.
-            proc = subprocess.Popen(['/bin/sh', '-c', f'exec "$0" "$@" 3>&{w}', str(probe),
-                                     host, '/index.txt'], stdin=tcp, stdout=tcp,
-                                    stderr=subprocess.PIPE, pass_fds=(w,))
+
+            def _bind_fd3():
+                if w != 3:
+                    os.dup2(w, 3)
+                os.set_inheritable(3, True)
+                os.closerange(4, 1024)
+
+            proc = subprocess.Popen([str(probe), host, '/index.txt'], stdin=tcp, stdout=tcp,
+                                    stderr=subprocess.PIPE, close_fds=False, preexec_fn=_bind_fd3)
             os.close(w)
             with open(r, 'rb') as f:
                 body = f.read(80_000)

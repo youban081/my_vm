@@ -303,7 +303,7 @@
   "dl.pill.vpn_only": "Dedicated WireGuard Only",
   "dl.pill.no_lan": "Host & LAN Blocked",
   "dl.pill.no_redirect": "No Redirects or Compression",
-  "dl.pill.mem_only": "Max 64 KiB · RAM Only",
+  "dl.pill.mem_only": "Max 1 MiB · RAM Only",
   "dl.profile_ok": "Dedicated WireGuard profile syntax verified (~/.config/my_vm/download.conf)",
   "dl.profile_missing": "Dedicated WireGuard profile missing or invalid (~/.config/my_vm/download.conf, 0600)",
   "dl.url_heading": "1. Enter Direct HTTPS URL (TCP 443 Only)",

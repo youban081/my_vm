@@ -9,6 +9,7 @@ const WINE_SAMPLE_MAX: usize = 7_340_040;
 const WOW_SAMPLE_MAX: usize = 100_663_304;
 const WINE_RESULT_MAX: usize = 5_251_080;
 const WOW_RESULT_MAX: usize = 67_117_064;
+const DOWNLOAD_RESULT_MAX: usize = 8 + 1_048_576 + 32;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -16,23 +17,25 @@ pub enum Mode {
     Standard,
     Wine,
     Wow,
+    Download,
 }
 
 impl Mode {
-    fn is_wine(self) -> bool {
-        matches!(self, Self::Wine | Self::Wow)
+    fn is_chunked(self) -> bool {
+        matches!(self, Self::Wine | Self::Wow | Self::Download)
     }
     fn sample_max(self) -> usize {
         match self {
             Self::Wow => WOW_SAMPLE_MAX,
             Self::Wine => WINE_SAMPLE_MAX,
-            Self::Standard => 1_048_576,
+            Self::Standard | Self::Download => 1_048_576,
         }
     }
     fn result_max(self) -> usize {
         match self {
             Self::Wow => WOW_RESULT_MAX,
             Self::Wine => WINE_RESULT_MAX,
+            Self::Download => DOWNLOAD_RESULT_MAX,
             Self::Standard => 139_272,
         }
     }
@@ -219,7 +222,7 @@ impl Intake {
             .copy_from_slice(data);
         self.cursor = end;
         if end == buf.len() {
-            if self.mode.is_wine() {
+            if self.mode.is_chunked() {
                 if !buf.starts_with(b"OUT1") {
                     return Err("wine result header".into());
                 }

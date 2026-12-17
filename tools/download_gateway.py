@@ -379,6 +379,17 @@ def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
         if not msg:
             break
         kind = msg[:1]
+        if msg[:4] == b'WOUT' and len(msg) == 8:
+            total = struct.unpack('<I', msg[4:8])[0]
+            require(41 <= total <= 40 + MAX_DOWNLOAD_BYTES)
+            env = bytearray()
+            while len(env) < total:
+                part = left.recv(min(65536, total - len(env)) + 1)
+                require(0 < len(part) <= total - len(env))
+                env.extend(part)
+            stats['envelope'] = bytes(env)
+            wipe_bytearray(env)
+            break
         if msg[:4] == b'DLF1':
             # URL mode: the session manager releases the envelope after disposal, while the
             # VM launcher is still exiting. Nothing follows it.

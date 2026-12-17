@@ -74,9 +74,9 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
             196608
         } else if mode == "app" {
             40969
-        } else if mode == "fetch-url" {
-            // OUT1 frame: body of up to 64 KiB + SHA-256 trailer (download image init).
-            8 + 65536 + 32 + 32768 + 1
+        } else if mode == "fetch-url" || mode == "fetch-vpn" {
+            // WOUT chunk frame: 12-byte header + up to 64 KiB payload.
+            65548
         } else {
             display::PIXELS + 2
         })?,
@@ -199,7 +199,7 @@ impl Disk {
             };
             // The download VM carries one TLS session as opaque ciphertext; it needs more frames.
             let quota = if sim.streaming() || self.release_pending {
-                4096
+                8192
             } else {
                 256
             };

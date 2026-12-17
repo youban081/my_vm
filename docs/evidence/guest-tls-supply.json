@@ -31,16 +31,6 @@
   ],
   "packages": [
     {
-      "Package": "libmbedtls-dev",
-      "Version": "3.6.5-0.1ubuntu2",
-      "Filename": "pool/universe/m/mbedtls/libmbedtls-dev_3.6.5-0.1ubuntu2_amd64.deb",
-      "SHA256": "5f9edc3d5749261856cf7671ec7daba9fd453719b48b3403079da5f413f9a4c1",
-      "Size": "757934",
-      "suite": "resolute",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/m/mbedtls/libmbedtls-dev_3.6.5-0.1ubuntu2_amd64.deb",
-      "files_kept": 101
-    },
-    {
       "Package": "ca-certificates",
       "Version": "20261130ubuntu0.26.04.1",
       "Filename": "pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.26.04.1_all.deb",
@@ -51,6 +41,23 @@
       "files_kept": 113
     }
   ],
+  "upstream_mbedtls": {
+    "name": "mbedtls",
+    "version": "3.6.6",
+    "archive": "mbedtls-3.6.6.tar.bz2",
+    "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.6/mbedtls-3.6.6.tar.bz2",
+    "sha256": "8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a",
+    "resolves": [
+      "CVE-2026-25835"
+    ],
+    "bytes": 5508045,
+    "cflags": "-Os -fstack-protector-strong -D_FORTIFY_SOURCE=3 -ffunction-sections -fdata-sections",
+    "static_libs": {
+      "libmbedtls.a": "178d5f920b1189915ecf21b72a604aebcc77429aa538a938ac82f732396b28f0",
+      "libmbedx509.a": "d1834bf71286fbae02b0540e50add91da601fcebe245cea746a9e9b16fd6c503",
+      "libmbedcrypto.a": "4a305cd79fde948f28d53e8b6d4d5f5694a5f4ff610dca7dc62bb68ce03046a9"
+    }
+  },
   "ca_bundle": {
     "certificates": 112,
     "bytes": 167431,

@@ -145,8 +145,10 @@ pub struct Sample {
     gui: bool,
     wine: bool,
     wow: bool,
+    download_chunked: bool,
+    download_url: bool,
     progress: Option<(usize, usize)>,
-    /// Largest guest stdout body accepted (8 KiB; 64 KiB for a user URL download).
+    /// Largest guest stdout body accepted (8 KiB; 1 MiB for a user URL download).
     output_max: usize,
 }
 
@@ -344,7 +346,7 @@ fn parse_app_profile(buf: &mut [u8], gui: bool) -> Result<(Identity, usize)> {
     Ok((identity, 24))
 }
 
-const URL_BODY_MAX: usize = 65536;
+const URL_BODY_MAX: usize = 1_048_576;
 /// The in-guest TLS client ends its output with the SHA-256 of the body, so a refused or
 /// interrupted session (which writes nothing, or only part) can never pass as a download.
 const TRAILER: usize = 32;
@@ -477,6 +479,8 @@ impl Sample {
                 gui,
                 wine,
                 wow,
+                download_chunked: false,
+                download_url: false,
                 progress: None,
                 output_max: 8192,
             },
@@ -492,7 +496,7 @@ impl Sample {
             .map_or(&[0][..], |(buf, offset, n)| &buf.bytes()[*offset..*n])
     }
     pub fn wine_result(&mut self, data: &[u8]) -> Result<()> {
-        if !self.wine
+        if !(self.wine || self.download_chunked)
             || self.profile.is_none()
             || self.returned.is_some()
             || data.len() < 13
@@ -503,7 +507,9 @@ impl Sample {
         let total =
             u32::from_le_bytes(data[4..8].try_into().map_err(|_| "result length")?) as usize;
         let pos = u32::from_le_bytes(data[8..12].try_into().map_err(|_| "chunk cursor")?) as usize;
-        let max_total = if self.wow {
+        let max_total = if self.download_chunked {
+            8 + self.output_max
+        } else if self.wow {
             WOW_OUTPUT_MAX
         } else {
             WINE_OUTPUT_MAX
@@ -522,16 +528,20 @@ impl Sample {
         self.bytes.bytes_mut()[pos..end].copy_from_slice(&data[12..]);
         self.progress = Some((total, end));
         if end == total {
-            frame_limit(
-                &self.bytes.bytes()[..total],
-                b"OUT1",
-                8192,
-                if self.wow {
-                    WOW_STATE_MAX
-                } else {
-                    WINE_STATE_MAX
-                },
-            )?;
+            if self.download_chunked {
+                frame_limit(&self.bytes.bytes()[..total], b"OUT1", self.output_max, 0)?;
+            } else {
+                frame_limit(
+                    &self.bytes.bytes()[..total],
+                    b"OUT1",
+                    8192,
+                    if self.wow {
+                        WOW_STATE_MAX
+                    } else {
+                        WINE_STATE_MAX
+                    },
+                )?;
+            }
             self.returned = Some(total);
         }
         Ok(())
@@ -567,12 +577,14 @@ impl Sample {
         if sample.digest != expected {
             return Err("unexpected mock downloader".into());
         }
+        sample.download_chunked = vpn;
         if mode == "fetch-url" {
-            // Room for the 64 KiB body frame plus the DLF1 digest that later replaces it.
-            let mut big = LockedBytes::new(8 + URL_BODY_MAX + TRAILER + 32768)?;
+            // Room for the 1 MiB body frame plus the DLF1 digest that later replaces it.
+            let mut big = LockedBytes::new(40 + URL_BODY_MAX + TRAILER)?;
             big.bytes_mut()[..sample.length].copy_from_slice(sample.data());
             sample.bytes = SampleBuf::Locked(big);
             sample.output_max = URL_BODY_MAX + TRAILER;
+            sample.download_url = true;
         }
         let mut empty = LockedBytes::new(8)?;
         empty.bytes_mut().copy_from_slice(b"APP1\0\0\0\0");
@@ -631,7 +643,7 @@ impl Sample {
     pub fn send_result(&self) -> Result<()> {
         if self.profile.is_some() {
             let n = self.returned.ok_or("missing app reply")?;
-            if self.wine {
+            if self.wine || self.download_url {
                 let mut h = *b"WOUT0000";
                 h[4..].copy_from_slice(&(n as u32).to_le_bytes());
                 let mut fd = libc::pollfd {
@@ -801,6 +813,8 @@ mod tests {
             gui: true,
             wine: true,
             wow: false,
+            download_chunked: false,
+            download_url: false,
             progress: None,
             output_max: 8192,
         };

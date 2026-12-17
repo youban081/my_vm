@@ -303,7 +303,7 @@
   "dl.pill.vpn_only": "専用WireGuardのみ許可",
   "dl.pill.no_lan": "ホスト・内部網遮断",
   "dl.pill.no_redirect": "リダイレクト・圧縮禁止",
-  "dl.pill.mem_only": "最大64 KiB・メモリ専用",
+  "dl.pill.mem_only": "最大1 MiB・メモリ専用",
   "dl.profile_ok": "専用WireGuardプロファイル構文を確認済み (~/.config/my_vm/download.conf)",
   "dl.profile_missing": "専用WireGuardプロファイルが未配置または不正です (~/.config/my_vm/download.conf, 0600)",
   "dl.url_heading": "1. HTTPS直接URL入力 (TCP 443専用)",

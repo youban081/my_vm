@@ -6,7 +6,7 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
-MAX_DOWNLOAD_BYTES = 65536
+MAX_DOWNLOAD_BYTES = 1024 * 1024
 MAX_URL_LENGTH = 2048
 STREAM_CHUNK_BYTES = 4096
 

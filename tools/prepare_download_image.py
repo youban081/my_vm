@@ -70,7 +70,7 @@ def main():
                     str(LIB / 'libmbedcrypto.a')], check=True)
     binary = client.read_bytes()
     init = ROOT / '.cache/download-init'
-    subprocess.run(['/usr/bin/gcc', *INIT_FLAGS, '-DOUTPUT_MAX=65568U',
+    subprocess.run(['/usr/bin/gcc', *INIT_FLAGS, '-DOUTPUT_MAX=1048608U',
                     str(ROOT / 'guest/analysis/init.c'), '-o', str(init)], check=True)
     init_bytes = init.read_bytes()
     raw = lzma.decompress(base)
@@ -100,9 +100,8 @@ def main():
     manifest = dict(download_sha256=sha256(payload), download_bytes=len(payload),
                     base_analysis_sha256=sha256(base), client_sha256=sha256(binary),
                     client_bytes=len(binary), ca_bundle_sha256=sha256(bundle),
-                    init_sha256=sha256(init_bytes), init_output_max=65568,
-                    mbedtls=[p['Version'] for p in supply['packages']
-                             if p['Package'] == 'libmbedtls-dev'][0], flags=FLAGS)
+                    init_sha256=sha256(init_bytes), init_output_max=1048608,
+                    mbedtls=supply['upstream_mbedtls']['version'], flags=FLAGS)
     (ROOT / 'docs/evidence/download-image.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(json.dumps(manifest))
 

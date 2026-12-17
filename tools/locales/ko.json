@@ -303,7 +303,7 @@
   "dl.pill.vpn_only": "전용 WireGuard만 허용",
   "dl.pill.no_lan": "호스트·내부망 차단",
   "dl.pill.no_redirect": "리디렉션·압축 금지",
-  "dl.pill.mem_only": "최대 64 KiB · 메모리 전용",
+  "dl.pill.mem_only": "최대 1 MiB · 메모리 전용",
   "dl.profile_ok": "전용 WireGuard 프로필 형식 확인 완료 (~/.config/my_vm/download.conf)",
   "dl.profile_missing": "전용 WireGuard 프로필이 없거나 형식이 올바르지 않습니다 (~/.config/my_vm/download.conf, 0600)",
   "dl.url_heading": "1. HTTPS 직접 주소 입력 (TCP 443 전용)",

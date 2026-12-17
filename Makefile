@@ -7,7 +7,7 @@ VMCTL := target/release/vmctl
 # Even with make -j, the live suites share a single session directory.
 .NOTPARALLEL:
 
-.PHONY: test-guest-tls test-download-vpn test-download help run build check check-images fuzz-long recover sbom notices test-gtk test-kvm test-linux test-all clean-check
+.PHONY: test-guest-tls test-download-vpn test-download test-perf help run build check check-images fuzz-long recover sbom notices test-gtk test-kvm test-linux test-all clean-check
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[1;32m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -64,6 +64,10 @@ test-guest-tls: ## Pin and verify Mbed TLS + CA packages, then run the local in-
 	$(PYTHON) -B tools/prepare_guest_tls.py
 	$(PYTHON) -I -B tools/check_guest_tls.py
 	-$(PYTHON) -I -B tools/check_guest_tls_updates.py  # report-only: exit 3 = newer Ubuntu package to re-pin
+
+test-perf: build clean-check ## Run PERF-01 repeatable memory and latency regression baseline (1 VM at a time)
+	$(PYTHON) tools/check_perf_baseline.py
+	$(MAKE) clean-check
 
 test-download: build ## Exercise the pinned mock download, GTK review UI, and offline handoff, one VM at a time
 	$(PYTHON) tools/check_download_vm.py

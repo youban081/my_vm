@@ -211,7 +211,7 @@ class StreamingAndMidTransferDisconnectTests(unittest.TestCase):
         cases = [
             b'HTTP/1.1 302 Found\r\nLocation: https://other.org/\r\nContent-Length: 0\r\n\r\n',
             b'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nabcd',
-            b'HTTP/1.1 200 OK\r\nContent-Length: 70000\r\n\r\n',
+            f'HTTP/1.1 200 OK\r\nContent-Length: {MAX_DOWNLOAD_BYTES + 1}\r\n\r\n'.encode('ascii'),
         ]
         for raw_resp in cases:
             port, thread = self._serve_once(lambda c, r=raw_resp: c.sendall(r))
