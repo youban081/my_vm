@@ -42,7 +42,7 @@ def build(d, ca):
     out = d / f'probe-{ca}'
     subprocess.run(['/usr/bin/gcc', '-std=c23', '-Os', '-Wall', '-Wextra', '-Werror',
                     '-Wconversion', '-Wshadow', '-Wformat=2', f'-DCA_BUNDLE="{d / (ca + ".pem")}"',
-                    '-static', '-I', str(LIBS / 'usr/include'), str(ROOT / 'guest/apps/tls-probe.c'),
+                    '-I', str(LIBS / 'usr/include'), str(ROOT / 'guest/apps/tls-probe.c'),
                     '-o', str(out), str(lib / 'libmbedtls.a'), str(lib / 'libmbedx509.a'),
                     str(lib / 'libmbedcrypto.a')], check=True)
     return out

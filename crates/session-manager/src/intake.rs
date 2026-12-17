@@ -235,24 +235,69 @@ fn check_asset(body: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// One constant request, no guest-supplied URL, headers or payload.
-pub(super) fn request_release() -> Result<[u8; 98]> {
-    // SAFETY: FD 0 is the verified local seqpacket socket, payload is static.
-    if unsafe {
+fn gateway_send(msg: &[u8]) -> Result<()> {
+    // SAFETY: FD 0 is the verified local seqpacket socket; msg is live for its length.
+    let sent = unsafe {
         libc::send(
             0,
-            b"GET1".as_ptr().cast(),
-            4,
+            msg.as_ptr().cast(),
+            msg.len(),
             libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
         )
-    } != 4
-    {
+    };
+    if sent != msg.len() as isize {
         return Err("gateway unavailable".into());
     }
-    let mut body = [0; 98];
-    let n = receive_into(&mut body)?;
-    check_asset(&body[..n])?;
-    Ok(body)
+    Ok(())
+}
+
+/// Guest TLS (docs/guest-tls-plan.md G3): one fixed request; the gateway answers with
+/// "T<unix time>\n<host>\n<path>\n<64 hex seed>\n". The guest validates every field.
+pub(super) fn request_target() -> Result<Vec<u8>> {
+    gateway_send(b"TLS1")?;
+    let mut reply = vec![0; 1 + netsim::TARGET_MAX + 1];
+    let n = receive_into(&mut reply)?;
+    if !(2..=1 + netsim::TARGET_MAX).contains(&n) || reply[0] != b'T' {
+        return Err("gateway target refused".into());
+    }
+    reply.truncate(n);
+    reply.remove(0);
+    Ok(reply)
+}
+
+/// G4: upstream ciphertext to the gateway. False once the remote side has closed.
+pub(super) fn send_upstream(data: &[u8]) -> Result<bool> {
+    let mut msg = Vec::with_capacity(1 + data.len());
+    msg.push(b'U');
+    msg.extend_from_slice(data);
+    let sent = gateway_send(&msg);
+    msg.fill(0);
+    sent?;
+    let mut reply = [0; 2];
+    match (receive_into(&mut reply)?, reply[0]) {
+        (1, b'K') => Ok(true),
+        (1, b'E') => Ok(false),
+        _ => Err("gateway upstream refused".into()),
+    }
+}
+
+/// G4: poll downstream ciphertext. Some(empty) = nothing yet, None = remote closed.
+pub(super) fn poll_down() -> Result<Option<Vec<u8>>> {
+    gateway_send(b"D")?;
+    let mut reply = vec![0; 1 + netsim::STREAM_CHUNK_MAX + 1];
+    let n = receive_into(&mut reply)?;
+    match reply[0] {
+        b'D' if n <= 1 + netsim::STREAM_CHUNK_MAX => {
+            reply.copy_within(1..n, 0);
+            reply.truncate(n - 1);
+            Ok(Some(reply))
+        }
+        b'E' if n == 1 => Ok(None),
+        _ => {
+            reply.fill(0);
+            Err("gateway downstream refused".into())
+        }
+    }
 }
 
 fn receive_packet(limit: usize) -> Result<(LockedBytes, usize)> {
@@ -483,9 +528,11 @@ impl Sample {
     }
     pub fn receive_fetch_demo(vpn: bool) -> Result<(Self, Identity)> {
         let (mut sample, identity) = Self::receive(false, false, false, false)?;
-        // Only the pinned, network-simulator-only guest/apps/fetch-demo.c build.
+        // fetch-sim: the pinned guest/apps/fetch-demo.c build (mock network only).
+        // fetch-vpn: the pinned launcher "#!/bin/sh\nexec /usr/bin/tls-fetch\n" for the
+        // in-guest TLS client baked into the verified download image.
         let expected = if vpn {
-            "eaf4033f898bbf559cdefa75d9bd5bdfe5d4a75f708e89d3b61432f87fcbef0b"
+            "5304e3fea3fb0b1ff24ad5aa347da2ecf2daa8859ad340e82c8ac4224aea54bd"
         } else {
             "acf0ced9724830b8cb6ab238878660f69946633f02bc30e407e1cd2f990bc6d6"
         };

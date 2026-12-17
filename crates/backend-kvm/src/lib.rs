@@ -3,9 +3,9 @@
 mod runtime;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use runtime::{
-    ANALYSIS_INITRD, ANALYSIS_KERNEL, ANALYSIS_PROBE, DEFAULT_RAM_MIB, Demo, DemoReport,
-    GUI_INITRD, GUI_KERNEL, NET_KERNEL, WINE_INITRD, WINE_KERNEL, WOW_INITRD, WOW_KERNEL, run_demo,
-    run_demo_with_memory, run_hardened_demo,
+    ANALYSIS_INITRD, ANALYSIS_KERNEL, ANALYSIS_PROBE, DEFAULT_RAM_MIB, DOWNLOAD_INITRD, Demo,
+    DemoReport, GUI_INITRD, GUI_KERNEL, NET_KERNEL, WINE_INITRD, WINE_KERNEL, WOW_INITRD,
+    WOW_KERNEL, run_demo, run_demo_with_memory, run_hardened_demo,
 };
 #[derive(Debug)]
 pub enum Probe {

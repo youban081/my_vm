@@ -30,6 +30,7 @@ mod fixtures {
     include!("gui_hash.rs");
     include!("wine_hash.rs");
     include!("wow_hash.rs");
+    include!("download_hash.rs");
 }
 type Result<T> = std::result::Result<T, String>;
 pub const WOW_KERNEL: &str = fixtures::WOW_KERNEL_SHA256;
@@ -40,6 +41,7 @@ pub const GUI_KERNEL: &str = fixtures::GUI_KERNEL_SHA256;
 pub const GUI_INITRD: &str = fixtures::GUI_INITRD_SHA256;
 pub const ANALYSIS_PROBE: &str = fixtures::PROBE_SHA256;
 pub const ANALYSIS_KERNEL: &str = fixtures::DISK_KERNEL_SHA256;
+pub const DOWNLOAD_INITRD: &str = fixtures::DOWNLOAD_SHA256;
 pub const NET_KERNEL: &str = fixtures::NET_KERNEL_SHA256;
 pub const ANALYSIS_INITRD: &str = fixtures::ANALYSIS_SHA256;
 pub const DEFAULT_RAM_MIB: u32 = fixtures::DEFAULT_RAM_MIB;
@@ -69,6 +71,8 @@ pub enum Demo {
     Linux,
     Analysis,
     MockNet,
+    /// Download VM: mock-net kernel, download image with the in-guest TLS client.
+    Download,
     Gui,
     Wine,
     Wow,
@@ -307,6 +311,7 @@ impl Machine {
             Demo::Linux => (fixtures::KERNEL_SHA256, fixtures::INITRAMFS_SHA256, 24),
             Demo::Analysis => (ANALYSIS_KERNEL, ANALYSIS_INITRD, 24),
             Demo::MockNet => (NET_KERNEL, ANALYSIS_INITRD, 24),
+            Demo::Download => (NET_KERNEL, DOWNLOAD_INITRD, 24),
             Demo::Gui => (GUI_KERNEL, GUI_INITRD, 24),
             Demo::Wine => (WINE_KERNEL, WINE_INITRD, 32),
             Demo::Wow => (WOW_KERNEL, WOW_INITRD, 48),
@@ -335,7 +340,7 @@ impl Machine {
         self.memory.write(BOOT_PARAMS, &params)?;
         let suffix: &[u8] = match kind {
             Demo::Linux => b"",
-            Demo::MockNet => b" virtio_mmio.device=512@0xd0000000:5 virtio_mmio.device=512@0xd0001000:6\0",
+            Demo::MockNet | Demo::Download => b" virtio_mmio.device=512@0xd0000000:5 virtio_mmio.device=512@0xd0001000:6\0",
             _ => b" virtio_mmio.device=512@0xd0000000:5 video=vfb:160x96M-8 vfb.videomemorysize=16384\0",
         };
         self.memory.write(CMDLINE, COMMAND_LINE)?;
@@ -713,7 +718,7 @@ pub fn run_hardened_demo(kind: Demo) -> Result<DemoReport> {
         true,
         match kind {
             Demo::Analysis => fixtures::ANALYSIS_RAM_MIB,
-            Demo::MockNet => fixtures::NET_RAM_MIB,
+            Demo::MockNet | Demo::Download => fixtures::NET_RAM_MIB,
             Demo::Gui => 64,
             Demo::Wine => 168,
             Demo::Wow => 384,
@@ -752,7 +757,9 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     if kind == Demo::Analysis && (!protected || ram_mib != fixtures::ANALYSIS_RAM_MIB) {
         return Err("analysis requires the isolated fixed RAM fixture".into());
     }
-    if kind == Demo::MockNet && (!protected || ram_mib != fixtures::NET_RAM_MIB) {
+    if matches!(kind, Demo::MockNet | Demo::Download)
+        && (!protected || ram_mib != fixtures::NET_RAM_MIB)
+    {
         return Err("mock-net requires the isolated fixed RAM fixture".into());
     }
     if kind == Demo::Gui && (!protected || ram_mib != 64) {
@@ -766,11 +773,17 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     }
     let is_analysis = matches!(
         kind,
-        Demo::Analysis | Demo::MockNet | Demo::Gui | Demo::Wine | Demo::Wow
+        Demo::Analysis | Demo::MockNet | Demo::Download | Demo::Gui | Demo::Wine | Demo::Wow
     );
     let linux = matches!(
         kind,
-        Demo::Linux | Demo::Analysis | Demo::MockNet | Demo::Gui | Demo::Wine | Demo::Wow
+        Demo::Linux
+            | Demo::Analysis
+            | Demo::MockNet
+            | Demo::Download
+            | Demo::Gui
+            | Demo::Wine
+            | Demo::Wow
     );
     let mut machine = Machine::new(linux, ram_mib)?;
     if kind == Demo::SetupFailure {
@@ -784,7 +797,7 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     let deadline = match kind {
         Demo::Timeout => 1,
         Demo::Gui | Demo::Wine | Demo::Wow => 600,
-        Demo::Analysis | Demo::MockNet => 55,
+        Demo::Analysis | Demo::MockNet | Demo::Download => 55,
         _ => 30,
     };
     let alarm = Alarm::new(deadline)?;
@@ -815,8 +828,9 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     let mut serial_irq = false;
     let mut disk = block::Block::default();
     let mut disk_irq = false;
-    let mut net = if kind == Demo::MockNet {
-        Some(net::Net::from_controller()?)
+    let mut net = if matches!(kind, Demo::MockNet | Demo::Download) {
+        // The download VM carries a TLS session; it gets a larger frame budget.
+        Some(net::Net::from_controller(kind == Demo::Download)?)
     } else {
         None
     };
@@ -969,7 +983,7 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
     let console = String::from_utf8_lossy(&console).into_owned();
     let success = match kind {
         Demo::Hello | Demo::PauseResume => reason == "halt" && console == HELLO,
-        Demo::Analysis | Demo::MockNet | Demo::Gui | Demo::Wine | Demo::Wow => {
+        Demo::Analysis | Demo::MockNet | Demo::Download | Demo::Gui | Demo::Wine | Demo::Wow => {
             reason == "shutdown" && intake.complete()
         }
         Demo::Linux => {

@@ -41,6 +41,7 @@ pub enum Case {
     Linux,
     Analysis,
     MockNet,
+    Download,
     Gui,
     Wine,
     Wow,
@@ -58,6 +59,7 @@ impl Case {
             Self::Linux => "linux",
             Self::Analysis => "analysis",
             Self::MockNet => "sim",
+            Self::Download => "download",
             Self::Gui => "gui",
             Self::Wine => "wine",
             Self::Wow => "wow",
@@ -74,7 +76,8 @@ impl Case {
         match s {
             "linux" => Ok(Self::Linux),
             "analysis" | "display" | "file" | "app" => Ok(Self::Analysis),
-            "sim" | "fetch-sim" | "fetch-vpn" => Ok(Self::MockNet),
+            "sim" | "fetch-sim" => Ok(Self::MockNet),
+            "fetch-vpn" => Ok(Self::Download),
             "gui" => Ok(Self::Gui),
             "wine" => Ok(Self::Wine),
             "wow" => Ok(Self::Wow),
@@ -92,7 +95,7 @@ impl Case {
     fn is_analysis(self) -> bool {
         matches!(
             self,
-            Self::Analysis | Self::MockNet | Self::Gui | Self::Wine | Self::Wow
+            Self::Analysis | Self::MockNet | Self::Download | Self::Gui | Self::Wine | Self::Wow
         )
     }
     fn worker_name(self) -> &'static str {
@@ -100,6 +103,7 @@ impl Case {
             Self::Linux => "linux",
             Self::Analysis => "analysis",
             Self::MockNet => "sim",
+            Self::Download => "download",
             Self::Gui => "gui",
             Self::Wine => "wine",
             Self::Wow => "wow",
@@ -398,6 +402,11 @@ fn sandbox_command(command: &mut Command, case: Case) -> Result<()> {
         [
             ("vmlinuz-net", "vmlinuz"),
             ("analysis.cpio.xz", "initramfs.cpio.xz"),
+        ]
+    } else if case == Case::Download {
+        [
+            ("vmlinuz-net", "vmlinuz"),
+            ("download.cpio.xz", "initramfs.cpio.xz"),
         ]
     } else if case == Case::Analysis {
         [
@@ -937,6 +946,7 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
                                 | Case::Wine
                                 | Case::Wow
                                 | Case::MockNet
+                                | Case::Download
                                 | Case::Hello
                         ) =>
                     {
@@ -1038,7 +1048,7 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
         let _ = watcher.wait();
     }
     let worker_done = terminate_scope(&parent, id);
-    let netsim_done = if case == Case::MockNet {
+    let netsim_done = if matches!(case, Case::MockNet | Case::Download) {
         terminate_named_scope(&parent, &format!("vm-netsim-{id}.scope"))
     } else {
         Ok(())

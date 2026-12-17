@@ -13,6 +13,7 @@ const MAX_ETH: usize = 1514;
 const MAX_CHAIN: usize = 4;
 const MAX_PENDING_RX: usize = 16;
 const MAX_TX_FRAMES: u32 = 256;
+const STREAM_TX_FRAMES: u32 = 4096;
 // VIRTIO_NET_F_MTU (3) | VIRTIO_NET_F_MAC (5) | VIRTIO_NET_F_STATUS (16)
 const FEATURES: u32 = (1 << 3) | (1 << 5) | (1 << 16);
 const READY: u32 = 15; // ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK
@@ -43,6 +44,7 @@ pub struct Net {
     queues: [Queue; 2], // 0 = RX, 1 = TX
     pending_rx: VecDeque<Vec<u8>>,
     tx_frames: u32,
+    max_tx: u32,
     pub irq: bool,
 }
 
@@ -164,11 +166,12 @@ impl Net {
             queues: [Queue::default(), Queue::default()],
             pending_rx: VecDeque::new(),
             tx_frames: 0,
+            max_tx: MAX_TX_FRAMES,
             irq: false,
         }
     }
 
-    pub fn from_controller() -> Result<Self> {
+    pub fn from_controller(stream: bool) -> Result<Self> {
         // SAFETY: connected post-lock worker endpoint takes a one-byte config query.
         if unsafe { libc::write(0, b"C".as_ptr().cast(), 1) } != 1 {
             return Err("net config request failed".into());
@@ -179,7 +182,11 @@ impl Net {
         if n != 6 || (mac[0] & 0x03) != 0x02 || mac[3] == 0 || mac[3] == 255 {
             return Err("invalid virtual MAC from controller".into());
         }
-        Ok(Self::new(mac[..6].try_into().unwrap()))
+        let mut net = Self::new(mac[..6].try_into().unwrap());
+        if stream {
+            net.max_tx = STREAM_TX_FRAMES;
+        }
+        Ok(net)
     }
 
     pub fn handles(addr: u64) -> bool {
@@ -327,7 +334,7 @@ impl Net {
                 ram.read_exact(d.addr, &mut buf[pos..pos + len])?;
                 pos += len;
             }
-            if self.tx_frames < MAX_TX_FRAMES && buf.len() >= HDR_LEN {
+            if self.tx_frames < self.max_tx && buf.len() >= HDR_LEN {
                 let frame = &buf[HDR_LEN..];
                 if (MIN_ETH..=MAX_ETH).contains(&frame.len()) {
                     self.tx_frames += 1;

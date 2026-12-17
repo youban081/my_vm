@@ -1,0 +1,25 @@
+{
+  "download_sha256": "d762b5f7c4fb43809c917884115212083766b0706201b43452465ff21661d4ec",
+  "download_bytes": 1371756,
+  "base_analysis_sha256": "2a1f0d16076bd54742339a681565ec39f441d4c2795428db3ce07bfbdb2c02fb",
+  "client_sha256": "fb9aeb4cde5d946d707ee6ade46e9e1b122f965d5963d08c2aae9e1e7b7899d1",
+  "client_bytes": 813480,
+  "ca_bundle_sha256": "b918b8b1a591680e401da3b0d4226d6fad4dada17e1e0186520da2b4b9e88355",
+  "mbedtls": "3.6.5-0.1ubuntu2",
+  "flags": [
+    "-std=c23",
+    "-Os",
+    "-s",
+    "-fstack-protector-strong",
+    "-D_FORTIFY_SOURCE=3",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wformat=2",
+    "-Wl,-z,relro,-z,now,--build-id=none,--gc-sections"
+  ]
+}

@@ -11,7 +11,21 @@ const MAX_TX_FRAMES: u32 = 128;
 const MAX_TX_BYTES: u32 = 131_072;
 pub(super) const MAX_REPLY_BATCH: usize = 1 + 2 * (2 + MAX_ETH);
 pub(super) const GW_MAC: [u8; 6] = [0x02, 0x56, 0x4d, 0x00, 0x00, 0x01];
-pub(super) const RELEASE_GET: &[u8] = b"GET /release HTTP/1.0\r\nHost: example.test\r\n\r\n";
+pub(super) const TARGET_GET: &[u8] = b"GET /tls-target HTTP/1.0\r\nHost: example.test\r\n\r\n";
+// Ciphertext stream for in-guest TLS (download VM only). The simulator never parses the
+// stream: it re-segments opaque bytes and enforces size and frame budgets.
+const STREAM_PORT: u16 = 443;
+const POKE_PORT: u16 = 4433;
+const STREAM_SEG: usize = 1460;
+const STREAM_UP_MAX: usize = 64 * 1024;
+const STREAM_DOWN_MAX: usize = 512 * 1024;
+const STREAM_QUEUE_MAX: usize = 64 * 1024;
+pub(super) const STREAM_CHUNK_MAX: usize = 16 * 1024;
+const STREAM_TX_FRAMES: u32 = 4096;
+const STREAM_TX_BYTES: u32 = 1 << 20;
+pub(super) const TARGET_MAX: usize = 2400;
+pub(super) const STATUS_UP: u8 = 0x01;
+pub(super) const STATUS_ROOM: u8 = 0x02;
 const HTTP_RESPONSE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\nMY_VM_MOCK_HTTP_OK\n";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +52,24 @@ struct TcpFlow {
     responded: bool,
 }
 
+#[derive(Default)]
+struct Stream {
+    target: Option<Vec<u8>>,
+    served_target: bool,
+    active: bool,
+    src_port: u16,
+    guest_seq: u32,
+    sim_seq: u32,
+    guest_ack: u32,
+    guest_win: u32,
+    up: Vec<u8>,
+    up_total: usize,
+    down: std::collections::VecDeque<u8>,
+    down_total: usize,
+    down_closed: bool,
+    fin_sent: bool,
+}
+
 pub struct Engine {
     guest_mac: [u8; 6],
     guest_ip: [u8; 4],
@@ -45,7 +77,7 @@ pub struct Engine {
     http_ip: [u8; 4],
     tx_bytes: u32,
     flows: [TcpFlow; 8],
-    release: Option<[u8; 98]>,
+    stream: Stream,
     pub stats: NetStats,
 }
 
@@ -147,7 +179,7 @@ impl Engine {
             http_ip: [198, 18, octet, 10],
             tx_bytes: 0,
             flows: [TcpFlow::default(); 8],
-            release: None,
+            stream: Stream::default(),
             stats: NetStats::default(),
         }
     }
@@ -157,8 +189,13 @@ impl Engine {
             self.stats.dropped += 1;
             return Vec::new();
         }
-        if self.stats.tx >= MAX_TX_FRAMES
-            || self.tx_bytes.saturating_add(frame.len() as u32) > MAX_TX_BYTES
+        let (max_frames, max_bytes) = if self.stream.target.is_some() {
+            (STREAM_TX_FRAMES, STREAM_TX_BYTES)
+        } else {
+            (MAX_TX_FRAMES, MAX_TX_BYTES)
+        };
+        if self.stats.tx >= max_frames
+            || self.tx_bytes.saturating_add(frame.len() as u32) > max_bytes
         {
             self.stats.flood = true;
             self.stats.dropped += 1;
@@ -270,6 +307,10 @@ impl Engine {
             self.stats.dropped += 1;
             return Vec::new();
         }
+        if dst == self.http_ip && dst_port == POKE_PORT && self.stream.target.is_some() {
+            // The guest client pokes while it waits; queued ciphertext rides on the reply.
+            return self.stream_segments();
+        }
         if dst != self.gw_ip || dst_port != 53 {
             self.stats.blocked_ext += 1;
             return Vec::new();
@@ -376,6 +417,9 @@ impl Engine {
             }
             return Vec::new();
         }
+        if dst == self.http_ip && dst_port == STREAM_PORT && self.stream.target.is_some() {
+            return self.handle_stream(tcp, payload);
+        }
         if dst != self.http_ip || dst_port != 80 {
             if syn && !ack {
                 self.stats.blocked_ext += 1;
@@ -446,15 +490,25 @@ impl Engine {
             }
             self.stats.http += 1;
             flow.responded = true;
-            let mut response = [0u8; 156];
-            let body = if payload == RELEASE_GET {
-                let Some(asset) = self.release.take() else {
+            let target_response;
+            let body = if payload == TARGET_GET {
+                let Some(target) = self
+                    .stream
+                    .target
+                    .as_ref()
+                    .filter(|_| !self.stream.served_target)
+                else {
                     return Vec::new();
                 };
-                let header = b"HTTP/1.0 200 OK\r\nContent-Length: 98\r\nConnection: close\r\n\r\n";
-                response[..header.len()].copy_from_slice(header);
-                response[header.len()..header.len() + 98].copy_from_slice(&asset);
-                &response[..header.len() + 98]
+                self.stream.served_target = true;
+                let mut out = format!(
+                    "HTTP/1.0 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    target.len()
+                )
+                .into_bytes();
+                out.extend_from_slice(target);
+                target_response = out;
+                &target_response[..]
             } else if payload.starts_with(b"HEAD ") {
                 &HTTP_RESPONSE[..HTTP_RESPONSE.len() - 19]
             } else if payload == b"GET /handoff HTTP/1.0\r\nHost: example.test\r\n\r\n" {
@@ -491,6 +545,208 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Host-supplied answer for GET /tls-target. Enables stream mode once.
+    pub fn set_target(&mut self, target: &[u8]) -> Result<()> {
+        let printable = target
+            .iter()
+            .all(|&b| b == b'\n' || (0x21..0x7f).contains(&b));
+        if self.stream.target.is_some()
+            || target.is_empty()
+            || target.len() > TARGET_MAX
+            || !printable
+        {
+            return Err("invalid stream target".into());
+        }
+        self.stream.target = Some(target.to_vec());
+        Ok(())
+    }
+
+    /// Queue ciphertext from the gateway for the guest.
+    pub fn push_down(&mut self, data: &[u8]) -> Result<()> {
+        let st = &mut self.stream;
+        if st.target.is_none()
+            || st.down_closed
+            || data.is_empty()
+            || data.len() > STREAM_CHUNK_MAX
+            || st.down.len() + data.len() > STREAM_QUEUE_MAX
+            || st.down_total + data.len() > STREAM_DOWN_MAX
+        {
+            return Err("stream downstream rejected".into());
+        }
+        st.down.extend(data);
+        st.down_total += data.len();
+        Ok(())
+    }
+
+    pub fn close_down(&mut self) {
+        self.stream.down_closed = true;
+    }
+
+    /// Ciphertext the guest sent since the last call (forwarded upstream by the controller).
+    pub fn take_upstream(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.stream.up)
+    }
+
+    /// Bit flags for the controller: upstream bytes pending, room for more downstream.
+    pub fn stream_status(&self) -> u8 {
+        let st = &self.stream;
+        let mut flags = 0;
+        if !st.up.is_empty() {
+            flags |= STATUS_UP;
+        }
+        if st.active && !st.down_closed && st.down.len() < STREAM_QUEUE_MAX - STREAM_CHUNK_MAX {
+            flags |= STATUS_ROOM;
+        }
+        flags
+    }
+
+    pub fn stream_enabled(&self) -> bool {
+        self.stream.target.is_some()
+    }
+
+    fn stream_segment(&self, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+        let ip = build_tcp_segment(
+            (self.http_ip, STREAM_PORT),
+            (self.guest_ip, self.stream.src_port),
+            seq,
+            self.stream.guest_seq,
+            flags,
+            payload,
+        );
+        build_eth(self.guest_mac, GW_MAC, 0x0800, &ip)
+    }
+
+    // Up to two segments of queued ciphertext, within the guest's advertised window.
+    fn stream_segments(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        if !self.stream.active {
+            return out;
+        }
+        let mut chunk = [0u8; STREAM_SEG];
+        while out.len() < 2 && !self.stream.down.is_empty() {
+            let inflight = self.stream.sim_seq.wrapping_sub(self.stream.guest_ack) as usize;
+            let window = (self.stream.guest_win as usize).min(32 * 1024);
+            let take = STREAM_SEG
+                .min(self.stream.down.len())
+                .min(window.saturating_sub(inflight));
+            if take == 0 {
+                break;
+            }
+            for (slot, byte) in chunk.iter_mut().zip(self.stream.down.drain(..take)) {
+                *slot = byte;
+            }
+            let seq = self.stream.sim_seq;
+            self.stream.sim_seq = seq.wrapping_add(take as u32);
+            out.push(self.stream_segment(seq, 0x18, &chunk[..take])); // PSH+ACK
+        }
+        if out.len() < 2
+            && self.stream.down.is_empty()
+            && self.stream.down_closed
+            && !self.stream.fin_sent
+        {
+            let seq = self.stream.sim_seq;
+            self.stream.sim_seq = seq.wrapping_add(1);
+            self.stream.fin_sent = true;
+            out.push(self.stream_segment(seq, 0x11, &[])); // FIN+ACK
+        }
+        out
+    }
+
+    fn handle_stream(&mut self, tcp: &[u8], payload: &[u8]) -> Vec<Vec<u8>> {
+        let src_port = u16::from_be_bytes([tcp[0], tcp[1]]);
+        let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+        let ackno = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
+        let flags = tcp[13];
+        let win = u32::from(u16::from_be_bytes([tcp[14], tcp[15]]));
+        let (syn, ack, fin, rst) = (
+            flags & 0x02 != 0,
+            flags & 0x10 != 0,
+            flags & 0x01 != 0,
+            flags & 0x04 != 0,
+        );
+        if rst {
+            if self.stream.src_port == src_port {
+                self.stream.active = false;
+            }
+            return Vec::new();
+        }
+        if syn && !ack {
+            // One stream per session; a second connection is refused.
+            if self.stream.active || self.stream.fin_sent || self.stream.up_total > 0 {
+                self.stats.dropped += 1;
+                return Vec::new();
+            }
+            let iss = 0x2000_0000u32;
+            let st = &mut self.stream;
+            st.active = true;
+            st.src_port = src_port;
+            st.guest_seq = seq.wrapping_add(1);
+            st.sim_seq = iss.wrapping_add(1);
+            st.guest_ack = st.sim_seq;
+            st.guest_win = win;
+            let ip = build_tcp_segment(
+                (self.http_ip, STREAM_PORT),
+                (self.guest_ip, src_port),
+                iss,
+                self.stream.guest_seq,
+                0x12,
+                &[],
+            );
+            return vec![build_eth(self.guest_mac, GW_MAC, 0x0800, &ip)];
+        }
+        if !self.stream.active || self.stream.src_port != src_port {
+            self.stats.dropped += 1;
+            return Vec::new();
+        }
+        let st = &mut self.stream;
+        if ack {
+            // Accept only acknowledgements of bytes actually sent.
+            let acked = ackno.wrapping_sub(st.guest_ack);
+            let sent = st.sim_seq.wrapping_sub(st.guest_ack);
+            if acked <= sent {
+                st.guest_ack = ackno;
+            }
+            st.guest_win = win;
+        }
+        let mut must_ack = false;
+        if !payload.is_empty() {
+            must_ack = true;
+            if seq == st.guest_seq {
+                if st.up_total + payload.len() > STREAM_UP_MAX {
+                    st.active = false;
+                    self.stats.dropped += 1;
+                    let ip = build_tcp_segment(
+                        (self.http_ip, STREAM_PORT),
+                        (self.guest_ip, src_port),
+                        self.stream.sim_seq,
+                        self.stream.guest_seq,
+                        0x14,
+                        &[],
+                    );
+                    return vec![build_eth(self.guest_mac, GW_MAC, 0x0800, &ip)];
+                }
+                st.up.extend_from_slice(payload);
+                st.up_total += payload.len();
+                st.guest_seq = seq.wrapping_add(payload.len() as u32);
+            }
+        }
+        if fin && seq.wrapping_add(payload.len() as u32) == st.guest_seq {
+            st.guest_seq = st.guest_seq.wrapping_add(1);
+            must_ack = true;
+            if st.fin_sent {
+                st.active = false;
+            }
+        }
+        let mut out = self.stream_segments();
+        if out.is_empty() && must_ack {
+            let seq_out = self.stream.sim_seq;
+            out.push(self.stream_segment(seq_out, 0x10, &[]));
+        }
+        out
+    }
+}
+
 pub(super) fn encode_batch(replies: &[Vec<u8>]) -> Vec<u8> {
     let count = replies.len().min(2);
     let mut out =
@@ -517,6 +773,20 @@ pub(super) fn parse_mac_hex(hex: &str) -> Result<[u8; 6]> {
     Ok(mac)
 }
 
+// One status datagram: flags, then any upstream ciphertext (bounded by STREAM_UP_MAX).
+fn write_status(engine: &mut Engine) -> bool {
+    let flags = engine.stream_status();
+    let mut up = engine.take_upstream();
+    let mut msg = Vec::with_capacity(1 + up.len());
+    msg.push(flags);
+    msg.extend_from_slice(&up);
+    up.fill(0);
+    // SAFETY: msg is initialized for its exact length.
+    let ok = unsafe { libc::write(0, msg.as_ptr().cast(), msg.len()) } == msg.len() as isize;
+    msg.fill(0);
+    ok
+}
+
 /// Entrypoint for the isolated, seccomp-locked __secure-net-v1 process.
 pub fn netsim_main(mac_hex: &str) -> Result<()> {
     let mac = parse_mac_hex(mac_hex)?;
@@ -540,21 +810,42 @@ pub fn netsim_main(mac_hex: &str) -> Result<()> {
         }
         // Guest Ethernet frames have at least 14 bytes. Only the controller
         // can send this one-byte control message on the private socket.
-        if len == 1 && buf[0] == b'V' {
-            let mut asset = [0; 99];
-            // SAFETY: the entire fixed buffer is writable.
-            if unsafe { libc::read(0, asset.as_mut_ptr().cast(), asset.len()) } != 98
-                || engine.release.is_some()
-            {
-                return Err("invalid asset delivery".into());
+        // Stream controls: 'T' target text, 'W' ciphertext chunk, 'E' upstream closed.
+        // Each is answered with one status datagram only.
+        if len == 1 && matches!(buf[0], b'T' | b'W' | b'E') {
+            let mut data = vec![0u8; STREAM_CHUNK_MAX + 1];
+            let ok = match buf[0] {
+                b'E' => {
+                    engine.close_down();
+                    true
+                }
+                kind => {
+                    // SAFETY: data is writable for its exact length.
+                    let m = unsafe { libc::read(0, data.as_mut_ptr().cast(), data.len()) };
+                    m > 0
+                        && if kind == b'T' {
+                            engine.set_target(&data[..m as usize]).is_ok()
+                        } else {
+                            engine.push_down(&data[..m as usize]).is_ok()
+                        }
+                }
+            };
+            data.fill(0);
+            if !ok {
+                return Err("invalid stream control".into());
             }
-            engine.release = Some(asset[..98].try_into().unwrap());
+            if !write_status(&mut engine) {
+                break;
+            }
             continue;
         }
         let replies = engine.process(&buf[..len]);
         let batch = encode_batch(&replies);
         // SAFETY: batch is initialized for its exact length <= MAX_REPLY_BATCH.
         if unsafe { libc::write(0, batch.as_ptr().cast(), batch.len()) } != batch.len() as isize {
+            break;
+        }
+        if engine.stream_enabled() && !write_status(&mut engine) {
             break;
         }
     }
@@ -621,7 +912,21 @@ pub fn pick_virtual_mac() -> Result<[u8; 6]> {
     Err("all candidate mock-net subnets collide with host routes".into())
 }
 
+/// Stream status reported by the simulator after each exchange (download VM only).
+#[derive(Default)]
+pub(super) struct StreamStatus {
+    pub upstream: Vec<u8>,
+    pub room: bool,
+}
+
+impl Drop for StreamStatus {
+    fn drop(&mut self) {
+        self.upstream.fill(0);
+    }
+}
+
 pub(super) struct NetSimClient {
+    stream: std::cell::Cell<bool>,
     socket: UnixDatagram,
     child: Child,
     mac: [u8; 6],
@@ -748,6 +1053,7 @@ impl NetSimClient {
         security::close_extra_fds(&mut cmd, None);
         let child = cmd.spawn().map_err(|e| e.to_string())?;
         let client = Self {
+            stream: std::cell::Cell::new(false),
             socket,
             child,
             mac,
@@ -788,18 +1094,62 @@ impl NetSimClient {
         &self.mac
     }
 
-    pub(super) fn provide_release(&self, body: &[u8; 98]) -> Result<()> {
-        for msg in [b"V".as_slice(), body.as_slice()] {
-            if self.socket.send(msg).map_err(|_| "asset channel closed")? != msg.len() {
-                return Err("short asset delivery".into());
-            }
-        }
-        Ok(())
+    pub(super) fn streaming(&self) -> bool {
+        self.stream.get()
     }
 
-    pub(super) fn exchange(&self, frame: &[u8]) -> Result<Vec<u8>> {
+    /// Enable the ciphertext stream with the gateway's /tls-target answer.
+    pub(super) fn provide_target(&self, target: &[u8]) -> Result<StreamStatus> {
+        self.control(b'T', Some(target))
+            .inspect(|_| self.stream.set(true))
+    }
+
+    pub(super) fn push_down(&self, data: &[u8]) -> Result<StreamStatus> {
+        self.control(b'W', Some(data))
+    }
+
+    pub(super) fn close_down(&self) -> Result<StreamStatus> {
+        self.control(b'E', None)
+    }
+
+    fn control(&self, kind: u8, data: Option<&[u8]>) -> Result<StreamStatus> {
+        if data.is_some_and(|d| d.is_empty() || d.len() > STREAM_CHUNK_MAX) {
+            return Err("invalid stream control size".into());
+        }
+        self.socket
+            .send(&[kind])
+            .map_err(|_| "stream control failed")?;
+        if let Some(d) = data
+            && self.socket.send(d).map_err(|_| "stream control failed")? != d.len()
+        {
+            return Err("short stream control".into());
+        }
+        self.read_status()
+    }
+
+    fn read_status(&self) -> Result<StreamStatus> {
+        let mut raw = vec![0u8; 1 + STREAM_UP_MAX + 1];
+        let n = self
+            .socket
+            .recv(&mut raw)
+            .map_err(|_| "netsim status failed")?;
+        if n == 0 || n > 1 + STREAM_UP_MAX || raw[0] & !(STATUS_UP | STATUS_ROOM) != 0 {
+            return Err("invalid netsim status".into());
+        }
+        if (raw[0] & STATUS_UP != 0) != (n > 1) {
+            return Err("inconsistent netsim status".into());
+        }
+        let status = StreamStatus {
+            upstream: raw[1..n].to_vec(),
+            room: raw[0] & STATUS_ROOM != 0,
+        };
+        raw.fill(0);
+        Ok(status)
+    }
+
+    pub(super) fn exchange_stream(&self, frame: &[u8]) -> Result<(Vec<u8>, StreamStatus)> {
         if !(MIN_ETH..=MAX_ETH).contains(&frame.len()) {
-            return Ok(vec![b'N', 0]);
+            return Ok((vec![b'N', 0], StreamStatus::default()));
         }
         self.socket
             .send(frame)
@@ -815,7 +1165,12 @@ impl NetSimClient {
         let mut out = Vec::with_capacity(1 + n);
         out.push(b'N');
         out.extend_from_slice(&raw[..n]);
-        Ok(out)
+        let status = if self.stream.get() {
+            self.read_status()?
+        } else {
+            StreamStatus::default()
+        };
+        Ok((out, status))
     }
 
     fn kill_scope(&self) -> Result<()> {
@@ -1133,6 +1488,106 @@ mod tests {
             iters += 1;
         }
         iters
+    }
+
+    fn tcp_payload(frame: &[u8]) -> (u32, u32, u8, Vec<u8>) {
+        let ip = &frame[14..];
+        let ihl = usize::from(ip[0] & 0x0f) * 4;
+        let total = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
+        let tcp = &ip[ihl..total];
+        let doff = usize::from(tcp[12] >> 4) * 4;
+        (
+            u32::from_be_bytes(tcp[4..8].try_into().unwrap()),
+            u32::from_be_bytes(tcp[8..12].try_into().unwrap()),
+            tcp[13],
+            tcp[doff..].to_vec(),
+        )
+    }
+
+    #[test]
+    fn ciphertext_stream_relay_bounds_and_order() {
+        let mac = [0x02, 0x56, 0x4d, 7, 1, 2];
+        let mut eng = Engine::new(mac);
+        let guest = [198, 18, 7, 2];
+        let http = [198, 18, 7, 10];
+        let seg = |seq: u32, ack: u32, flags: u8, data: &[u8]| {
+            build_eth(
+                GW_MAC,
+                mac,
+                0x0800,
+                &build_tcp_segment((guest, 40000), (http, 443), seq, ack, flags, data),
+            )
+        };
+        // Without a target, port 443 is refused like any other port.
+        let r = eng.process(&seg(10, 0, 0x02, &[]));
+        assert_eq!(tcp_payload(&r[0]).2, 0x14);
+        assert!(eng.set_target(b"1797437256\nexample.org\n/x\n00\n").is_ok());
+        assert!(eng.set_target(b"again").is_err(), "target is set once");
+        // /tls-target is served exactly once over the plain mock HTTP flow.
+        let r = eng.process(&build_eth(
+            GW_MAC,
+            mac,
+            0x0800,
+            &build_tcp_segment((guest, 40001), (http, 80), 50, 0, 0x02, &[]),
+        ));
+        let (iss, _, _, _) = tcp_payload(&r[0]);
+        let r = eng.process(&build_eth(
+            GW_MAC,
+            mac,
+            0x0800,
+            &build_tcp_segment((guest, 40001), (http, 80), 51, iss + 1, 0x18, TARGET_GET),
+        ));
+        assert!(tcp_payload(&r[0]).3.ends_with(b"example.org\n/x\n00\n"));
+
+        let r = eng.process(&seg(100, 0, 0x02, &[]));
+        let (iss, ack, flags, _) = tcp_payload(&r[0]);
+        assert_eq!((ack, flags), (101, 0x12));
+        // Guest ciphertext is ACKed and handed upstream verbatim.
+        let r = eng.process(&seg(101, iss + 1, 0x18, b"client-hello"));
+        assert_eq!(tcp_payload(&r[0]).1, 113);
+        assert_eq!(eng.take_upstream(), b"client-hello");
+        // An out-of-order segment is not forwarded.
+        eng.process(&seg(500, iss + 1, 0x18, b"bogus"));
+        assert!(eng.take_upstream().is_empty());
+        // Downstream bytes are re-segmented, two per reply, in order.
+        let data: Vec<u8> = (0..4000u32).map(|i| i as u8).collect();
+        eng.push_down(&data).unwrap();
+        assert!(eng.push_down(&vec![0; STREAM_CHUNK_MAX + 1]).is_err());
+        let mut got = Vec::new();
+        let mut next = iss + 1;
+        for _ in 0..4 {
+            let r = eng.process(&seg(113, next, 0x10, &[]));
+            for f in &r {
+                let (seq, _, _, p) = tcp_payload(f);
+                assert_eq!(seq, next);
+                next += p.len() as u32;
+                got.extend_from_slice(&p);
+            }
+        }
+        assert_eq!(got, data);
+        eng.close_down();
+        let r = eng.process(&seg(113, next, 0x10, &[]));
+        assert_eq!(tcp_payload(&r[0]).2, 0x11, "FIN after the queue drains");
+        assert!(eng.push_down(b"late").is_err());
+        // A second connection is refused.
+        assert!(eng.process(&seg(900, 0, 0x02, &[])).is_empty());
+        // The upstream budget is enforced with a reset.
+        let mut big = Engine::new(mac);
+        big.set_target(b"t").unwrap();
+        let r = big.process(&seg(1, 0, 0x02, &[]));
+        let (iss, _, _, _) = tcp_payload(&r[0]);
+        let chunk = vec![7u8; 1400];
+        let mut seq = 2u32;
+        let mut reset = false;
+        for _ in 0..60 {
+            let r = big.process(&seg(seq, iss + 1, 0x18, &chunk));
+            seq += 1400;
+            if r.first().is_some_and(|f| tcp_payload(f).2 == 0x14) {
+                reset = true;
+                break;
+            }
+        }
+        assert!(reset);
     }
 
     #[test]

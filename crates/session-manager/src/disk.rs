@@ -26,6 +26,7 @@ pub(super) struct Disk {
     code_cursor: usize,
     net_frames: u32,
     release_pending: bool,
+    down_closed: bool,
     gui: Option<display::GuiConsole>,
 }
 
@@ -87,6 +88,7 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
         code_cursor: 0,
         net_frames: 0,
         release_pending: mode == "fetch-vpn",
+        down_closed: false,
         gui: (matches!(mode, "gui" | "wine" | "wow")).then(display::GuiConsole::new),
         reads: 0,
         writes: 0,
@@ -192,15 +194,52 @@ impl Disk {
             let Some(sim) = self.netsim.as_ref().filter(|_| self.net_configured) else {
                 return Err("network frame rejected in offline mode".into());
             };
-            if self.net_frames >= 256 {
+            // The download VM carries one TLS session as opaque ciphertext; it needs more frames.
+            let quota = if sim.streaming() || self.release_pending {
+                4096
+            } else {
+                256
+            };
+            if self.net_frames >= quota {
                 return Err("network frame quota exceeded".into());
             }
             self.net_frames += 1;
-            if self.release_pending && frame.ends_with(netsim::RELEASE_GET) {
+            if self.release_pending && frame.ends_with(netsim::TARGET_GET) {
                 self.release_pending = false;
-                sim.provide_release(&intake::request_release()?)?;
+                let mut target = intake::request_target()?;
+                let status = sim.provide_target(&target);
+                target.fill(0);
+                status?;
             }
-            let reply = sim.exchange(frame)?;
+            let (reply, mut status) = sim.exchange_stream(frame)?;
+            // Ciphertext only: the controller never parses it, it just moves bytes between
+            // the mock network process and the gateway, one bounded chunk per guest frame.
+            if !status.upstream.is_empty() {
+                let open = intake::send_upstream(&status.upstream)?;
+                status.upstream.fill(0);
+                status.upstream.clear();
+                if !open && !self.down_closed {
+                    status = sim.close_down()?;
+                    self.down_closed = true;
+                }
+            }
+            if status.room && !self.down_closed {
+                status = match intake::poll_down()? {
+                    Some(mut data) if !data.is_empty() => {
+                        let s = sim.push_down(&data);
+                        data.fill(0);
+                        s?
+                    }
+                    Some(_) => status,
+                    None => {
+                        self.down_closed = true;
+                        sim.close_down()?
+                    }
+                };
+            }
+            if !status.upstream.is_empty() {
+                return Err("unexpected upstream after control".into());
+            }
             self.socket.send(&reply).map_err(|e| e.to_string())?;
             self.packet.wipe();
             return Ok(());

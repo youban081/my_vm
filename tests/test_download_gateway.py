@@ -49,8 +49,8 @@ def _ipv4_packet(src: str, dst: str, proto: int, payload: bytes) -> bytes:
     return hdr + payload
 
 
-def _tcp_ipv4(src: str, dst: str, sport: int, dport: int) -> bytes:
-    tcp = struct.pack('!HHIIBBHHH', sport, dport, 0, 0, 0x50, 0x02, 4096, 0, 0)
+def _tcp_ipv4(src: str, dst: str, sport: int, dport: int, flags: int = 0x02) -> bytes:
+    tcp = struct.pack('!HHIIBBHHH', sport, dport, 0, 0, 0x50, flags, 4096, 0, 0)
     return _ipv4_packet(src, dst, 6, tcp)
 
 
@@ -318,6 +318,37 @@ class IndependentPacketObserverTests(unittest.TestCase):
         obs.observe('eth0', ARPHRD_ETHER, ETH_P_IP, _eth(ETH_P_IP, _tcp_ipv4('192.168.1.5', '1.1.1.1', 50000, 443)))
         self.assertFalse(obs.invariants_ok())
         self.assertEqual(obs.counts['unexpected_iface'], 1)
+
+    def test_unsolicited_inbound_and_kernel_rst_are_counted_apart(self):
+        def _session():
+            obs = PacketClassifier()
+            obs.set_wg_local_ip('10.0.0.2')
+            obs.observe('lo', ARPHRD_LOOPBACK, ETH_P_IP,
+                        _eth(ETH_P_IP, _udp_ipv4('127.0.0.1', '127.0.0.1', 41820, 41821, b'\x04\x00\x00\x00' + b'\x00' * 32)))
+            obs.set_allowed_target('91.189.91.81')
+            obs.observe('wg0', ARPHRD_NONE, ETH_P_IP, _tcp_ipv4('10.0.0.2', '91.189.91.81', 50001, 443))
+            # A scan from an unrelated host reaches the shared VPN exit address.
+            obs.observe('wg0', ARPHRD_NONE, ETH_P_IP, _tcp_ipv4('9.9.9.9', '10.0.0.2', 41000, 22))
+            return obs
+
+        obs = _session()
+        # The kernel's RST|ACK answer to that scan stays inside the tunnel and is allowed.
+        obs.observe('wg0', ARPHRD_NONE, ETH_P_IP, _tcp_ipv4('10.0.0.2', '9.9.9.9', 22, 41000, 0x14))
+        self.assertTrue(obs.invariants_ok())
+        self.assertEqual(obs.counts['wg_unsolicited_inbound'], 1)
+        self.assertEqual(obs.counts['wg_rst_to_unsolicited'], 1)
+        self.assertEqual(obs.counts['wg_tcp_other'], 0)
+
+        # Anything else to that host (a SYN, data) is still a failure.
+        obs = _session()
+        obs.observe('wg0', ARPHRD_NONE, ETH_P_IP, _tcp_ipv4('10.0.0.2', '9.9.9.9', 50002, 443))
+        self.assertFalse(obs.invariants_ok())
+        self.assertEqual(obs.counts['wg_unexpected_dst'], 1)
+
+        # An RST to a host that never sent anything is a failure too.
+        obs = _session()
+        obs.observe('wg0', ARPHRD_NONE, ETH_P_IP, _tcp_ipv4('10.0.0.2', '8.8.4.4', 22, 41000, 0x04))
+        self.assertFalse(obs.invariants_ok())
 
     def test_fuzz_packet_observer_never_crashes(self):
         rng = random.Random(20261217)

@@ -196,6 +196,8 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                         backend_kvm::WINE_INITRD
                     } else if name == "secure-gui" {
                         backend_kvm::GUI_INITRD
+                    } else if name == "secure-fetch-vpn" {
+                        backend_kvm::DOWNLOAD_INITRD
                     } else {
                         backend_kvm::ANALYSIS_INITRD
                     },
@@ -255,6 +257,7 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                 "wine" => backend_kvm::Demo::Wine,
                 "wow" => backend_kvm::Demo::Wow,
                 "sim" => backend_kvm::Demo::MockNet,
+                "download" => backend_kvm::Demo::Download,
                 "hello" => backend_kvm::Demo::Hello,
                 "hang" => backend_kvm::Demo::GuardHang,
                 "memory-limit" => backend_kvm::Demo::GuardMemoryPressure,
@@ -269,6 +272,7 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                         kind,
                         backend_kvm::Demo::Analysis
                             | backend_kvm::Demo::MockNet
+                            | backend_kvm::Demo::Download
                             | backend_kvm::Demo::Gui
                             | backend_kvm::Demo::Wine
                             | backend_kvm::Demo::Wow

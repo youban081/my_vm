@@ -51,6 +51,7 @@ __pycache__/
 /docs/evidence/*
 !/docs/evidence/stage2-guest-provenance.json
 !/docs/evidence/guest-tls-supply.json
+!/docs/evidence/download-image.json
 !/docs/evidence/licenses/
 /docs/evidence/licenses/*
 !/docs/evidence/licenses/audit.json

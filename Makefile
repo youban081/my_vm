@@ -52,6 +52,8 @@ test-gtk: ## Run live GTK4 suites sequentially (i18n, UX/security, licenses, Win
 
 test-download-vpn: ## Opt-in live VPN check over the real internet: MY_VM_LIVE_VPN=1 make test-download-vpn
 	@test "$${MY_VM_LIVE_VPN:-}" = 1 || { echo "Refusing: this test uses a real VPN tunnel and the internet. Re-run with MY_VM_LIVE_VPN=1." >&2; exit 2; }
+	$(PYTHON) -B tools/prepare_guest_tls.py
+	$(PYTHON) -B tools/prepare_download_image.py
 	$(MAKE) build clean-check .tools/bin/download-guard.so
 	$(PYTHON) -I tools/download_gateway.py --report docs/evidence/download-vpn.json
 	$(MAKE) clean-check
@@ -62,6 +64,7 @@ test-guest-tls: ## Pin and verify Mbed TLS + CA packages, then run the local in-
 
 test-download: build ## Exercise the pinned mock download, GTK review UI, and offline handoff, one VM at a time
 	$(PYTHON) tools/check_download_vm.py
+	$(PYTHON) -B tools/check_download_stream.py
 	$(PYTHON) tools/check_download_gui.py
 
 test-kvm: ## Run live KVM suites sequentially (1 VM at a time)

@@ -60,6 +60,8 @@ class PacketClassifier:
         self._wg_local_ip = wg_local_ip
         self._allowed_public: set[bytes] = {socket.inet_aton('1.1.1.1')}
         self.phase = 'active'
+        # Remote hosts that sent unsolicited packets into the tunnel (bounded).
+        self._unsolicited: set[bytes] = set()
         self.counts = {
             'total_packets': 0,
             'wg_ipv4': 0,
@@ -70,6 +72,8 @@ class PacketClassifier:
             'wg_ipv6': 0,
             'wg_forbidden_dst': 0,
             'wg_unexpected_dst': 0,
+            'wg_unsolicited_inbound': 0,
+            'wg_rst_to_unsolicited': 0,
             'lo_wg_udp': 0,
             'lo_non_wg_udp': 0,
             'lo_cleartext_tcp': 0,
@@ -135,12 +139,26 @@ class PacketClassifier:
         else:
             remote_ip = dst_ip
 
+        l4 = payload[ihl:]
+        inbound = self._wg_local_ip is not None and dst_ip == self._wg_local_ip
         if is_forbidden_ipv4(remote_ip):
             self.counts['wg_forbidden_dst'] += 1
         elif remote_ip not in self._allowed_public:
+            # A shared VPN exit can deliver unsolicited packets (scans, stale flows) to the
+            # tunnel address. The kernel answers a TCP one with a bare RST inside the tunnel.
+            # Both are counted on their own; any other traffic to an unexpected host is a
+            # failure.
+            if inbound:
+                self.counts['wg_unsolicited_inbound'] += 1
+                if len(self._unsolicited) < 64:
+                    self._unsolicited.add(remote_ip)
+                return
+            if (ip_proto == 6 and len(l4) >= 14 and l4[13] & 0x04
+                    and remote_ip in self._unsolicited):
+                self.counts['wg_rst_to_unsolicited'] += 1
+                return
             self.counts['wg_unexpected_dst'] += 1
 
-        l4 = payload[ihl:]
         if ip_proto == 6 and len(l4) >= 4:
             sport, dport = struct.unpack('!HH', l4[:4])
             if sport == 443 or dport == 443:

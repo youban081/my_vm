@@ -1,10 +1,13 @@
 """Opt-in isolated WireGuard gateway.
 
 Supports:
-1. Default live VPN verification (`make test-download-vpn`): fixed signed Ubuntu
-   metadata probe, mid-transfer VPN disconnect test, independent AF_PACKET
-   observation, and two sequential KVM boots.
-2. General HTTPS URL download (`--fetch-url`): reads a single HTTPS URL from
+1. Default live VPN verification (`make test-download-vpn`): two sequential KVM boots of
+   the download VM. The guest's own TLS 1.3 client (guest/apps/tls-probe.c) fetches a
+   fixed Ubuntu metadata file; this gateway only opens TCP inside the WireGuard namespace
+   and relays ciphertext (it holds no TLS key and sees no plaintext). The second boot cuts
+   the VPN carrier mid-session. An independent AF_PACKET observer checks the namespace.
+2. General HTTPS URL download (`--fetch-url`, used by the GUI; TLS still ends in the
+   gateway's confined worker, see docs/guest-tls-plan.md): reads a single HTTPS URL from
    stdin (never argv), fetches <= 64 KiB strictly through the isolated WireGuard
    namespace with independent packet observation, tears down the tunnel, and
    emits a DLF1 envelope (`DLF1` + u32 len + 32B SHA-256 + body) to `--out-fd`
@@ -22,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import select
 import signal
 import socket
 import ssl
@@ -49,12 +53,8 @@ WG = ROOT / '.tools/bin/wg'
 VM = ROOT / 'target/release/vmctl'
 OBSERVER = TOOLS_DIR / 'packet_observer.py'
 WG_PIN = '8f29ae52cfbd6b394de57a867286cbf19fa4fdae1dbccbf683420511a95efcd4'
-DIGEST = '25afcf75dd3624ff4a516d955c54a01ba9f1a384868c9877cd74dc0eda55bcae'
 HOST = 'archive.ubuntu.com'
 PATH = '/ubuntu/dists/resolute/main/binary-amd64/Release'
-STREAM_PATH = '/ubuntu/dists/resolute/Release'
-# Fixed public fixture larger than one chunk; only its first chunk is ever read.
-STREAM_LIMIT = 4 * 1024 * 1024
 IP = '/usr/sbin/ip'
 stage = 'initialization'
 
@@ -194,7 +194,6 @@ def bootstrap(mode='probe', target_url=None, out_fd=None, report_path=None):
 def launch(profile, host, port, expected, mode='probe', url_parts=None,
            out_fd=None, report_path=None):
     global stage
-    binary = build_probe() if mode == 'probe' else None
     stage = 'endpoint resolution'
     addr = socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_DGRAM)[0][4]
     require(public(addr[0]) and os.geteuid() != 0)
@@ -230,9 +229,10 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                 if mode == 'probe':
                     require(_recv_framed(control, 16) == b'ready')
                     stage = 'guest transfer'
-                    peak_bytes = probe(control, binary, False)
+                    first = probe(control, False)
+                    peak_bytes = first['peak']
                     stage = 'mid-transfer interruption'
-                    probe(control, binary, True)
+                    second = probe(control, True)
                     stage = 'packet observer summary'
                     obs_raw = _recv_framed(control, 4096)
                     obs_summary = json.loads(obs_raw.decode('ascii'))
@@ -240,7 +240,9 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                     stage = 'packet invariants'
                     if obs_summary.get('invariants_ok') is not True:
                         # Counts only (no addresses): show which invariant failed.
-                        expected_nonzero = {'total_packets', 'wg_ipv4', 'wg_tcp_443', 'lo_wg_udp'}
+                        expected_nonzero = {'total_packets', 'wg_ipv4', 'wg_tcp_443', 'lo_wg_udp',
+                                            'lo_other_proto', 'post_carrier_stop_wg', 'wg_other_proto',
+                                            'wg_unsolicited_inbound', 'wg_rst_to_unsolicited'}
                         bad = sorted(k for k, v in obs_summary.get('counts', {}).items()
                                      if isinstance(v, int) and v and k not in expected_nonzero)
                         stage = f'packet invariants (nonzero counters: {",".join(bad)[:200]})'
@@ -253,7 +255,7 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                         flush=True,
                     )
                     if report_path is not None:
-                        _write_probe_report(report_path, peak_bytes, obs_summary)
+                        _write_probe_report(report_path, peak_bytes, obs_summary, first, second)
                 else:
                     stage = 'url transfer'
                     body = _recv_framed(control, MAX_DOWNLOAD_BYTES)
@@ -278,10 +280,17 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                     os.killpg(proc.pid, signal.SIGKILL)
 
 
-def _write_probe_report(report_path: str, peak_bytes: int, obs_summary: dict) -> None:
+def _write_probe_report(report_path: str, peak_bytes: int, obs_summary: dict,
+                        first: dict, second: dict) -> None:
     report = {
         'command': 'make test-download-vpn',
-        'scope': 'fixed HTTPS fixture + mid-transfer disconnect + independent AF_PACKET observer',
+        'scope': ('in-guest TLS 1.3 to a fixed HTTPS fixture, host relays ciphertext only; '
+                  'mid-transfer disconnect; independent AF_PACKET observer'),
+        'tls_endpoint': 'guest',
+        'host_relay_bytes': {'up': first['up'], 'down': first['down']},
+        'host_plaintext_markers': first['plaintext_markers'] + second['plaintext_markers'],
+        'interrupt_relay_bytes': {'up': second['up'], 'down': second['down'],
+                                  'down_after_cut': second['down_after_cut']},
         'distinct_exit': True,
         'denied_tcp_destinations': 6,
         'guest_verified_bytes': 98,
@@ -303,18 +312,107 @@ def _write_probe_report(report_path: str, peak_bytes: int, obs_summary: dict) ->
     Path(report_path).write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
 
 
-def build_probe():
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'probe'
-        run(
-            '/usr/bin/gcc', '-Os', '-s', '-Wall', '-Wextra', '-Werror', '-DVPN_PROBE',
-            '-o', path, ROOT / 'guest/apps/fetch-demo.c',
-        )
-        path.chmod(0o600)
-        return path.read_bytes()
+# The guest sample is a pinned launcher for the TLS client baked into the verified
+# download image (tools/prepare_download_image.py); the session manager checks its digest.
+LAUNCHER = b'#!/bin/sh\nexec /usr/bin/tls-fetch\n'
+# Plaintext that must never appear in the ciphertext the host relays (G6). Upstream would
+# carry the HTTP request, downstream the response headers and the signed Release text.
+UP_MARKERS = (PATH.encode('ascii'), b'Host: ', b'HTTP/1.1')
+DOWN_MARKERS = (b'HTTP/1.1 200', b'Content-Length', b'Origin: Ubuntu', b'Architecture')
+RELAY_CHUNK = 16 * 1024
+GUEST_DEADLINE = 50
 
 
-def probe(control, binary, interrupt):
+class _MarkerScan:
+    """Streaming substring check that keeps only a short tail of the previous chunk."""
+
+    def __init__(self, markers):
+        self.markers = markers
+        self.keep = max(len(m) for m in markers) - 1
+        self.tail = b''
+        self.hits = 0
+
+    def feed(self, data):
+        window = self.tail + bytes(data)
+        self.hits += sum(window.count(m) for m in self.markers)
+        self.tail = window[-self.keep:]
+
+
+def _relay_tls(left, tcp, control, interrupt, vm):
+    """Move ciphertext between the session manager (seqpacket) and the namespace TCP socket.
+
+    The host never holds a TLS key or plaintext: it answers 'U' (upstream) with K/E and 'D'
+    (downstream poll) with D+bytes or E. In the interrupt run the carrier is cut as soon as
+    the first server ciphertext has been forwarded; relaying continues unchanged.
+    """
+    up_scan, down_scan = _MarkerScan(UP_MARKERS), _MarkerScan(DOWN_MARKERS)
+    stats = dict(up=0, down=0, polls=0, down_after_cut=0)
+    tcp.setblocking(False)
+    eof = False
+    cut = None  # None: not cut, False: waiting for the namespace, True: confirmed
+    deadline = time.monotonic() + GUEST_DEADLINE
+    while vm.poll() is None:
+        require(time.monotonic() < deadline)
+        watch = [left] + ([control] if cut is False else [])
+        ready, _, _ = select.select(watch, [], [], 0.5)
+        if control in ready:
+            require(_recv_framed(control, 16) == b'blocked')
+            cut = True
+        if left not in ready:
+            continue
+        try:
+            msg = left.recv(1 + 65536 + 1)
+        except OSError:
+            break
+        if not msg:
+            break
+        kind = msg[:1]
+        if kind == b'U' and 1 < len(msg) <= 1 + 65536:
+            data = msg[1:]
+            up_scan.feed(data)
+            stats['up'] += len(data)
+            try:
+                if eof:
+                    raise ConnectionError
+                tcp.sendall(data)
+                left.send(b'K')
+            except OSError:
+                eof = True
+                left.send(b'E')
+        elif msg == b'D':
+            stats['polls'] += 1
+            data = b''
+            if not eof:
+                try:
+                    if select.select([tcp], [], [], 0.02)[0]:
+                        data = tcp.recv(RELAY_CHUNK)
+                        eof = not data
+                except OSError:
+                    eof = True
+            if eof:
+                left.send(b'E')
+                continue
+            down_scan.feed(data)
+            stats['down'] += len(data)
+            if cut:
+                stats['down_after_cut'] += len(data)
+            left.send(b'D' + data)
+            if interrupt and data and cut is None:
+                _send_framed(control, b'midcut')
+                cut = False
+        else:
+            raise ValueError('gateway_protocol')
+    if interrupt and cut is False:
+        require(_recv_framed(control, 16) == b'blocked')
+        cut = True
+    stats['plaintext_markers'] = up_scan.hits + down_scan.hits
+    stats['carrier_cut'] = bool(cut)
+    return stats
+
+
+def probe(control, interrupt):
+    global stage
+    base = stage
     uid = os.getuid()
     env = dict(
         PATH='/usr/bin:/bin',
@@ -325,7 +423,7 @@ def probe(control, binary, interrupt):
     left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with left, right:
         left.settimeout(12)
-        left.sendall(binary)
+        left.sendall(LAUNCHER)
         with subprocess.Popen(
             [VM, 'secure-fetch-vpn'],
             stdin=right,
@@ -335,38 +433,57 @@ def probe(control, binary, interrupt):
             env=env,
         ) as vm:
             right.close()
-            if left.recv(5) != b'GET1':
-                print('guest did not request transfer', flush=True)
-                raise ValueError('guest_no_get1')
+            # While the VM boots, the namespace opens TCP to the resolved address over wg0
+            # and hands the socket over; the host side only ever copies ciphertext. Doing it
+            # now keeps the reply to the guest's target request well inside its timeout.
+            stage = base + ' (namespace TCP connect)'
+            _send_framed(control, b'connect')
+            _msg, fds, _flags, _addr = socket.recv_fds(control, 1, 1)
+            require(_msg == b'F' and len(fds) == 1)
+            with socket.socket(fileno=fds[0]) as tcp:
+                require(tcp.type == socket.SOCK_STREAM and tcp.getpeername()[1] == 443)
+                stage = base + ' (waiting for guest target request)'
+                if left.recv(8) != b'TLS1':
+                    print('guest did not request a TLS session', flush=True)
+                    raise ValueError('guest_no_tls1')
+                seed = os.urandom(32)
+                target = f'{int(time.time())}\n{HOST}\n{PATH}\n{seed.hex()}\n'.encode('ascii')
+                left.send(b'T' + target)
+                del seed, target
+                stage = base + ' (ciphertext relay)'
+                stats = _relay_tls(left, tcp, control, interrupt, vm)
+            out, err = vm.communicate(timeout=15)
+            # Fixed counters and the VM's own fixed status words only; no remote data.
+            failure = re.search(rb'(A4 ERROR \d+ \d+|SESSION [a-z]+:|error: [ -~]{1,80})', out + err)
+            stage = (base + f" (VM exit {vm.returncode}, up={stats['up']} down={stats['down']}"
+                     f" polls={stats['polls']} markers={stats['plaintext_markers']}"
+                     f" cut={stats['carrier_cut']}"
+                     + (f", {failure[1].decode('ascii')}" if failure and vm.returncode else '') + ')')
+            require(stats['plaintext_markers'] == 0 and stats['up'] > 0 and stats['down'] > 0)
             if interrupt:
-                _send_framed(control, b'midcut')
-                require(_recv_framed(control, 16) == b'blocked')
-                left.shutdown(socket.SHUT_WR)
-                out, _err = vm.communicate(timeout=15)
                 require(
-                    vm.returncode != 0
+                    stats['carrier_cut']
+                    and vm.returncode != 0
                     and b'SESSION disposed:' in out
                     and b'INPUT verified:' not in out
                 )
                 print(
-                    'second VM refused delivery after mid-transfer tunnel loss and was disposed',
-                    flush=True,
+                    'second VM: carrier cut after first server ciphertext; guest refused, '
+                    'no delivery, VM disposed', flush=True,
                 )
-                return 0
-            _send_framed(control, b'get')
-            body = _recv_framed(control, 99)
-            require(len(body) == 98 and hashlib.sha256(body).hexdigest() == DIGEST)
-            left.sendall(bytes(body))
-            wipe_bytearray(body)
-            out, err = vm.communicate(timeout=15)
+                return stats
+            _send_framed(control, b'done')
             require(vm.returncode == 0 and b'SESSION disposed:' in out and b'http=1 ' in out)
             events = next(l for l in err.splitlines() if l.startswith(b'A4_VALID ')).split()[1:]
             require(len(events) == 36 and events[9] == b'0')
             peak = re.search(rb'worker_peak_bytes=(\d+)', err)
             require(peak is not None)
-            peak_val = int(peak[1])
-            print('verified guest receipt, 98 bytes; worker peak bytes', peak_val, flush=True)
-            return peak_val
+            stats['peak'] = int(peak[1])
+            print('guest TLS verified the server and delivered 98 bytes (hash checked by the'
+                  ' session manager); host relayed ciphertext only:',
+                  f"up={stats['up']} down={stats['down']} polls={stats['polls']}"
+                  f" worker_peak_bytes={stats['peak']}", flush=True)
+            return stats
 
 
 def _wg_handshake_seen():
@@ -400,8 +517,7 @@ def observed_exit(tunneled):
         wipe_bytearray(data)
 
 
-def confined(addr, host, path, limit, tunneled=True, control=None,
-             on_first_chunk=None):
+def confined(addr, host, path, limit, tunneled=True):
     # Each TLS session runs without filesystem, network creation, or admin rights.
     ctx = ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt')
     guard = ctypes.CDLL(str(ROOT / '.tools/bin/download-guard.so'))
@@ -436,21 +552,7 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
                     phase = 13
                     with ctx.wrap_socket(tcp, server_hostname=host) as secure:
                         phase = 14
-                        if control is not None:
-                            _send_framed(worker, b'ready')
-                            require(_recv_framed(worker, 16) == b'get')
-                        notified = False
-
-                        def _chunk_hook(_n):
-                            nonlocal notified
-                            if on_first_chunk is not None and not notified:
-                                notified = True
-                                _send_framed(worker, b'CHUNK')
-                                # Short pause lets parent sever carrier mid-stream.
-                                _recv_framed(worker, 16)
-
-                        body = _http_get(secure, host, path, limit,
-                                         on_chunk=_chunk_hook if on_first_chunk else None)
+                        body = _http_get(secure, host, path, limit)
                         try:
                             _send_framed(worker, body)
                         finally:
@@ -470,19 +572,6 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
             worker.close()
             result.settimeout(12)
             try:
-                if control is not None:
-                    require(_recv_framed(result, 16) == b'ready')
-                    _send_framed(control, b'ready')
-                    require(_recv_framed(control, 16) == b'get')
-                    _send_framed(result, b'get')
-                if on_first_chunk is not None:
-                    sig = _recv_framed(result, 64)
-                    if bytes(sig[:4]) == b'ERR:':
-                        name = bytes(sig[4:]).decode('ascii', 'replace')
-                        raise ValueError('tls_worker_' + (name.lower() if re.fullmatch(r'[A-Za-z_]{1,40}', name) else 'error'))
-                    require(sig == b'CHUNK')
-                    on_first_chunk()
-                    _send_framed(result, b'CONT')
                 body = _recv_framed(result, limit)
             except Exception:
                 # Report the worker's exit code (its failing line) instead of a bare EOF.
@@ -506,7 +595,7 @@ def confined(addr, host, path, limit, tunneled=True, control=None,
             return body
 
 
-def _http_get(secure, host, path, limit, on_chunk=None):
+def _http_get(secure, host, path, limit):
     accept = 'application/dns-json' if host == 'cloudflare-dns.com' else '*/*'
     req = (
         f'GET {path} HTTP/1.1\r\n'
@@ -519,7 +608,7 @@ def _http_get(secure, host, path, limit, on_chunk=None):
     with http.client.HTTPResponse(secure) as resp:
         resp.begin()
         return read_bounded_http_body(
-            resp, limit=limit, chunk_size=STREAM_CHUNK_BYTES, on_chunk=on_chunk,
+            resp, limit=limit, chunk_size=STREAM_CHUNK_BYTES,
         )
 
 
@@ -712,45 +801,28 @@ def inside():
                 wipe_bytearray(body)
             return
 
-        # Probe mode: fixed 98-byte verified transfer + mid-transfer disconnect test.
-        stage = 'TLS validation'
-        body = confined(addr, HOST, PATH, 98, control=control)
-        try:
-            require(hashlib.sha256(body).hexdigest() == DIGEST)
-            _send_framed(control, body)
-        finally:
-            wipe_bytearray(body)
+        # Probe mode: the guest is the TLS endpoint. This namespace only opens TCP to the
+        # resolved address over wg0 and passes the socket to the host-side ciphertext relay.
+        _send_framed(control, b'ready')
+        stage = 'guest TLS stream'
+        for interrupt in (False, True):
+            require(_recv_framed(control, 16) == b'connect')
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+                tcp.settimeout(6)
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'wg0\0')
+                tcp.connect((addr, 443))
+                socket.send_fds(control, [b'F'], [tcp.fileno()])
+            if not interrupt:
+                require(_recv_framed(control, 16) == b'done')
 
         require(_recv_framed(control, 16) == b'midcut')
         stage = 'mid-transfer kill switch'
-
-        severed = []
-
-        def _sever_mid_transfer():
-            require(relay.poll() is None)
-            severed.append(True)
-            _obs_cmd(obs_sock, b'PHASE carrier_stopped')
-            relay.kill()
-            relay.wait()
-
-        aborted = False
-        try:
-            leaked = confined(
-                addr,
-                HOST,
-                STREAM_PATH,
-                STREAM_LIMIT,
-                on_first_chunk=_sever_mid_transfer,
-            )
-            wipe_bytearray(leaked)
-        except ValueError:
-            aborted = True
-        # An early refusal (status, length, TLS) must not count: the carrier has to be
-        # cut after the first body chunk and the relay must be gone.
-        stage = 'mid-transfer kill switch (carrier was not cut mid-stream)'
-        require(aborted and severed == [True] and relay.poll() is not None)
-        stage = 'mid-transfer kill switch'
-        print('mid-transfer carrier loss aborted TLS stream with zero partial delivery', flush=True)
+        require(relay.poll() is None)
+        _obs_cmd(obs_sock, b'PHASE carrier_stopped')
+        relay.kill()
+        relay.wait()
+        print('carrier stopped after the first server ciphertext of the second guest session',
+              flush=True)
 
         with socket.socket() as loss_probe:
             loss_probe.settimeout(0.2)
