@@ -152,22 +152,19 @@ impl GuestRam {
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
-        let range = checked(GuestRange::new(0, self.length as u64), "RAM range")?;
-        let offset = checked(
-            range.checked_offset(address, bytes.len() as u64),
-            "guest write",
-        )?;
-        let destination = self.address.ok_or("RAM already released")?;
-        // SAFETY: bounds checked above, mapping is owned, no guest execution
-        // occurs during loading and caller data cannot alias this private map.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                destination.as_ptr().cast::<u8>().add(offset as usize),
-                bytes.len(),
-            );
-        }
+        self.writable(address, bytes.len())?.copy_from_slice(bytes);
         Ok(())
+    }
+
+    fn writable(&mut self, address: u64, len: usize) -> Result<&mut [u8]> {
+        let range = checked(GuestRange::new(0, self.length as u64), "RAM range")?;
+        let offset = checked(range.checked_offset(address, len as u64), "guest write")?;
+        let base = self.address.ok_or("RAM already released")?;
+        // SAFETY: the checked region is inside the initialized anonymous mapping.
+        // The exclusive borrow prevents release or re-entry into KVM_RUN.
+        Ok(unsafe {
+            std::slice::from_raw_parts_mut(base.as_ptr().cast::<u8>().add(offset as usize), len)
+        })
     }
 
     fn release(&mut self) -> Result<()> {
@@ -305,89 +302,49 @@ impl Machine {
         )
     }
 
-    fn load_linux(
-        &mut self,
-        protected: bool,
-        analysis: bool,
-        mock_net: bool,
-        gui: bool,
-        wine: bool,
-        wow: bool,
-    ) -> Result<()> {
+    fn load_linux(&mut self, protected: bool, kind: Demo) -> Result<()> {
+        let (kernel_hash, initrd_hash, limit_mib) = match kind {
+            Demo::Linux => (fixtures::KERNEL_SHA256, fixtures::INITRAMFS_SHA256, 24),
+            Demo::Analysis => (ANALYSIS_KERNEL, ANALYSIS_INITRD, 24),
+            Demo::MockNet => (NET_KERNEL, ANALYSIS_INITRD, 24),
+            Demo::Gui => (GUI_KERNEL, GUI_INITRD, 24),
+            Demo::Wine => (WINE_KERNEL, WINE_INITRD, 32),
+            Demo::Wow => (WOW_KERNEL, WOW_INITRD, 48),
+            _ => return Err("invalid Linux boot mode".into()),
+        };
         let root = if protected {
             std::path::PathBuf::from("/fixtures")
         } else {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../guest/minimal-linux/artifacts")
         };
-        let kernel = read_verified(
-            &root.join("vmlinuz"),
-            if wow {
-                WOW_KERNEL
-            } else if wine {
-                WINE_KERNEL
-            } else if gui {
-                GUI_KERNEL
-            } else if mock_net {
-                NET_KERNEL
-            } else if analysis {
-                ANALYSIS_KERNEL
-            } else {
-                fixtures::KERNEL_SHA256
-            },
-            32 * 1024 * 1024,
-        )?;
-        let initrd = read_verified(
-            &root.join(if analysis || mock_net || gui {
-                "initramfs.cpio.xz"
-            } else {
-                "initramfs.cpio.gz"
-            }),
-            if analysis || mock_net || gui {
-                if wow {
-                    WOW_INITRD
-                } else if wine {
-                    WINE_INITRD
-                } else if gui {
-                    GUI_INITRD
-                } else {
-                    fixtures::ANALYSIS_SHA256
-                }
-            } else {
-                fixtures::INITRAMFS_SHA256
-            },
-            if wow {
-                48
-            } else if wine {
-                32
-            } else {
-                24
-            } * 1024
-                * 1024,
-        )?;
-        let (payload, params, initrd_address) =
-            linux_layout(&kernel, initrd.len(), self.memory.length)?;
-        self.memory.write(KERNEL_LOAD, payload)?;
-        self.memory.write(initrd_address, &initrd)?;
-        self.memory.write(BOOT_PARAMS, &params)?;
-        if mock_net {
-            let mut args = COMMAND_LINE[..COMMAND_LINE.len() - 1].to_vec();
-            args.extend_from_slice(
-                b" virtio_mmio.device=512@0xd0000000:5 virtio_mmio.device=512@0xd0001000:6\0",
-            );
-            if args.len() > le32(&kernel, 0x238) as usize {
-                return Err("kernel cmdline budget".into());
-            }
-            self.memory.write(CMDLINE, &args)?;
-        } else if analysis || gui {
-            let mut args = COMMAND_LINE[..COMMAND_LINE.len() - 1].to_vec();
-            args.extend_from_slice(b" virtio_mmio.device=512@0xd0000000:5 video=vfb:160x96M-8 vfb.videomemorysize=16384\0");
-            if args.len() > le32(&kernel, 0x238) as usize {
-                return Err("kernel cmdline budget".into());
-            }
-            self.memory.write(CMDLINE, &args)?;
+        let kernel = read_verified(&root.join("vmlinuz"), kernel_hash, 32 * 1024 * 1024)?;
+        let name = if kind == Demo::Linux {
+            "initramfs.cpio.gz"
         } else {
-            self.memory.write(CMDLINE, COMMAND_LINE)?;
+            "initramfs.cpio.xz"
+        };
+        let initrd = Fixture::open(&root.join(name), limit_mib * 1024 * 1024)?;
+        let (payload, params, initrd_address) =
+            linux_layout(&kernel, initrd.len, self.memory.length)?;
+        // Verify the actual guest bytes before the first KVM_RUN. A failed
+        // load drops the whole machine without starting the vCPU.
+        let destination = self.memory.writable(initrd_address, initrd.len)?;
+        initrd.verify_into(destination, initrd_hash)?;
+        self.memory.write(KERNEL_LOAD, payload)?;
+        self.memory.write(BOOT_PARAMS, &params)?;
+        let suffix: &[u8] = match kind {
+            Demo::Linux => b"",
+            Demo::MockNet => b" virtio_mmio.device=512@0xd0000000:5 virtio_mmio.device=512@0xd0001000:6\0",
+            _ => b" virtio_mmio.device=512@0xd0000000:5 video=vfb:160x96M-8 vfb.videomemorysize=16384\0",
+        };
+        self.memory.write(CMDLINE, COMMAND_LINE)?;
+        if !suffix.is_empty() {
+            let prefix_len = COMMAND_LINE.len() - 1;
+            if prefix_len + suffix.len() > le32(&kernel, 0x238) as usize {
+                return Err("kernel cmdline budget".into());
+            }
+            self.memory.write(CMDLINE + prefix_len as u64, suffix)?;
         }
         let gdt = [0u64, 0, 0x00cf9a000000ffff, 0x00cf92000000ffff];
         let gdt: Vec<u8> = gdt.into_iter().flat_map(u64::to_le_bytes).collect();
@@ -462,26 +419,46 @@ fn synthetic_code(kind: Demo) -> Vec<u8> {
     code
 }
 
+struct Fixture {
+    file: File,
+    len: usize,
+}
+
+impl Fixture {
+    fn open(path: &std::path::Path, limit: usize) -> Result<Self> {
+        let file = checked(
+            File::open(path),
+            "open fixed fixture (run tools/prepare_guest.py first)",
+        )?;
+        let metadata = checked(file.metadata(), "fixture metadata")?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > limit as u64 {
+            return Err("fixture size or type".into());
+        }
+        Ok(Self {
+            file,
+            len: metadata.len() as usize,
+        })
+    }
+
+    fn verify_into(mut self, dst: &mut [u8], digest: &str) -> Result<()> {
+        if dst.len() != self.len {
+            return Err("fixture destination size".into());
+        }
+        checked(self.file.read_exact(dst), "read fixture")?;
+        if checked(self.file.read(&mut [0]), "check fixture EOF")? != 0 {
+            return Err("fixture grew during load".into());
+        }
+        if format!("{:x}", Sha256::digest(dst)) != digest {
+            return Err("fixture SHA-256 mismatch".into());
+        }
+        Ok(())
+    }
+}
+
 fn read_verified(path: &std::path::Path, digest: &str, limit: usize) -> Result<Vec<u8>> {
-    let file = checked(
-        File::open(path),
-        "open fixed fixture (run tools/prepare_guest.py first)",
-    )?;
-    let declared = checked(file.metadata(), "fixture metadata")?.len();
-    if declared > limit as u64 {
-        return Err("fixture size limit".into());
-    }
-    let mut bytes = Vec::with_capacity(declared as usize);
-    checked(
-        file.take(limit as u64 + 1).read_to_end(&mut bytes),
-        "read fixture",
-    )?;
-    if bytes.len() > limit {
-        return Err("fixture size limit".into());
-    }
-    if format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err("fixture SHA-256 mismatch".into());
-    }
+    let fixture = Fixture::open(path, limit)?;
+    let mut bytes = vec![0; fixture.len];
+    fixture.verify_into(&mut bytes, digest)?;
     Ok(bytes)
 }
 
@@ -800,14 +777,7 @@ fn run_inner(kind: Demo, protected: bool, ram_mib: u32) -> Result<DemoReport> {
         return Err("injected setup failure after VM/vCPU creation".into());
     }
     if linux {
-        machine.load_linux(
-            protected,
-            kind == Demo::Analysis,
-            kind == Demo::MockNet,
-            matches!(kind, Demo::Gui | Demo::Wine | Demo::Wow),
-            matches!(kind, Demo::Wine | Demo::Wow),
-            kind == Demo::Wow,
-        )?;
+        machine.load_linux(protected, kind)?;
     } else {
         machine.load_synthetic(kind)?;
     }
@@ -1408,6 +1378,28 @@ mod tests {
         std::fs::write(&path, b"abc").unwrap();
         assert_eq!(read_verified(&path, digest, 3).unwrap(), b"abc");
         assert!(read_verified(&path, digest, 2).is_err());
+        let mut ram = GuestRam::new(4096).unwrap();
+        let mut copy = [0; 4];
+        ram.write(4092, b"!xyz").unwrap();
+        Fixture::open(&path, 3)
+            .unwrap()
+            .verify_into(ram.writable(4093, 3).unwrap(), digest)
+            .unwrap();
+        ram.read_exact(4092, &mut copy).unwrap();
+        assert_eq!(&copy, b"!abc");
+
+        let grown = Fixture::open(&path, 3).unwrap();
+        std::fs::write(&path, b"abcd").unwrap();
+        assert!(grown.verify_into(&mut copy[..3], digest).is_err());
+        let truncated = Fixture::open(&path, 4).unwrap();
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(truncated.verify_into(&mut copy, digest).is_err());
+        assert!(
+            Fixture::open(&path, 3)
+                .unwrap()
+                .verify_into(&mut copy, digest)
+                .is_err()
+        );
         std::fs::write(&path, b"abd").unwrap();
         assert!(read_verified(&path, digest, 3).is_err());
         std::fs::remove_file(path).unwrap();
