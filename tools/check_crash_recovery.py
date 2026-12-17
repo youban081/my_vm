@@ -52,7 +52,8 @@ def main():
             r = subprocess.run([VM, mode], capture_output=True, text=True, timeout=10)
             assert r.returncode != 0 and 'recovery required' in r.stderr, (mode, r)
             blocked_modes.append(mode)
-        for mode in ('secure-gui', 'secure-wine', 'secure-wow'):
+        for mode in ('secure-gui', 'secure-wine', 'secure-wow',
+                     'secure-fetch-sim', 'secure-fetch-vpn', 'secure-fetch-url'):
             parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             try:
                 r = subprocess.run([VM, mode], stdin=child_sock, capture_output=True, text=True, timeout=10)

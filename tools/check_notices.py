@@ -19,7 +19,7 @@ EVIDENCE=wine_sources.EVIDENCE
 
 def pins():
     expected=set()
-    for group in ('gui','wine'):
+    for group in ('gui','wine','guest-tls'):
         for row in json.loads((ROOT/f'config/{group}-ubuntu.json').read_text()):
             expected.add(('Ubuntu',row['Package'],row['Version'],row['SHA256']))
     base=json.loads((ROOT/'config/analysis-ubuntu.json').read_text())

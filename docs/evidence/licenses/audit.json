@@ -1,10 +1,10 @@
 {
-  "notice_sha256": "455e7b6e4aadaa79c29c8d5343cb55ce1535292cf9906c2fe80d31479dabb6c4",
-  "notice_bytes": 466026,
-  "ubuntu_inputs": 110,
+  "notice_sha256": "d13aed624b85e3f9470375f101ec7261fa10db07b5a7a6da07f6f442c2d08f6a",
+  "notice_bytes": 473876,
+  "ubuntu_inputs": 112,
   "cargo_inputs": 28,
-  "groups": 141,
-  "unique_texts": 153,
+  "groups": 143,
+  "unique_texts": 155,
   "source_archive_sha256": "ca984b1e5880379da1dc749383cf66b40a78d81b67ad8e5a5e827147fbd5519d",
   "source_archive_bytes": 35969362,
   "runtime_artifacts": [
@@ -79,10 +79,24 @@
       "matches_manifest": true
     },
     {
+      "name": "download.cpio.xz",
+      "relpath": "guest/minimal-linux/artifacts/download.cpio.xz",
+      "bytes": 1371696,
+      "sha256": "22d361a1c36dfd393626e7247db7000920eb0ef264fc791409d7837a439f3e33",
+      "matches_manifest": true
+    },
+    {
+      "name": "wg",
+      "relpath": ".tools/bin/wg",
+      "bytes": 97648,
+      "sha256": "8f29ae52cfbd6b394de57a867286cbf19fa4fdae1dbccbf683420511a95efcd4",
+      "matches_manifest": true
+    },
+    {
       "name": "vmctl",
       "relpath": "target/release/vmctl",
-      "bytes": 720888,
-      "sha256": "aad6f3c9d3801d53019d5fa3dd9bfce2e1128c8f0e30c12a58f3a2c619952cbe",
+      "bytes": 750536,
+      "sha256": "5334d5a5a1c6e7d26eabd93c10e9ff75174b771e808b29d3e43d7ab7a77af874",
       "matches_manifest": true
     }
   ],

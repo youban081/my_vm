@@ -108,6 +108,10 @@ def verify_gui_packages():
     from prepare_wine_packages import CACHE as WINE_CACHE,PINS
     packages=[(CACHE,p) for p in json.loads((ROOT/'config/gui-ubuntu.json').read_text())]
     packages.extend((WINE_CACHE,p) for p in json.loads(PINS.read_text()))
+    tls_pins = ROOT / 'config/guest-tls-ubuntu.json'
+    if tls_pins.exists():
+        tls_cache = ROOT / '.cache/guest-tls-packages'
+        packages.extend((tls_cache, p) for p in json.loads(tls_pins.read_text()))
     records,_=indexes({pkg['Package'] for _,pkg in packages})
     for directory,pkg in packages:
         r=records[pkg['Package']]
@@ -142,6 +146,17 @@ def verify_runtime_artifacts():
         checks.extend([('vmlinuz-gui',ROOT/'guest/minimal-linux/artifacts/vmlinuz-gui',g['kernel_sha256']),('gui.cpio.xz',ROOT/'guest/minimal-linux/artifacts/gui.cpio.xz',g['initrd_sha256'])])
         patch=json.loads((ROOT/'docs/evidence/gui-kernel-patch.json').read_text())
         if sha256_file(ROOT/'.cache/minimal-kernel/linux-6.18.68'/patch['path'])!=patch['after']:raise ValueError('GUI kernel patch hash')
+    dl_image = ROOT / 'docs/evidence/download-image.json'
+    if dl_image.exists():
+        dl = json.loads(dl_image.read_text())
+        checks.append(('download.cpio.xz', ROOT / 'guest/minimal-linux/artifacts/download.cpio.xz', dl['download_sha256']))
+    wg_ev = ROOT / 'docs/evidence/download-wg.json'
+    wg_bin = ROOT / '.tools/bin/wg'
+    if wg_ev.exists() and wg_bin.is_file():
+        wg = json.loads(wg_ev.read_text())
+        if wg.get('signer') != UBUNTU_SIGNER:
+            raise ValueError('wireguard signer mismatch')
+        checks.append(('wg', wg_bin, wg['binary_sha256']))
     results = []
     for label, path, expected in checks:
         if not path.is_file():
@@ -257,6 +272,21 @@ def main():
     kernel = verify_kernel_provenance()
     ubuntu_pkgs = verify_ubuntu_guest_packages()
     gui=verify_gui_packages()
+    wg_ev = ROOT / 'docs/evidence/download-wg.json'
+    if wg_ev.exists():
+        wg = json.loads(wg_ev.read_text())
+        if wg.get('signer') != UBUNTU_SIGNER:
+            raise ValueError('wireguard signer mismatch')
+        pkg = wg['package']
+        gui.append(dict(
+            name=pkg['name'],
+            arch='amd64',
+            version=pkg['version'],
+            suite=pkg['suite'],
+            sha256=pkg['sha256'],
+            size=0,
+            signer=UBUNTU_SIGNER,
+        ))
     ubuntu_pkgs=list({(p['name'],p['version']):p for p in [*ubuntu_pkgs,*gui]}.values())
     artifacts = verify_runtime_artifacts()
     sbom = build_sbom(workspace, external, kernel, ubuntu_pkgs, artifacts)

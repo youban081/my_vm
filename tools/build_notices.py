@@ -50,7 +50,7 @@ def read_text(tar,member):
 
 
 def packages():
-    inputs={group:json.loads((ROOT/f'config/{group}-ubuntu.json').read_text()) for group in ('gui','wine')}
+    inputs={group:json.loads((ROOT/f'config/{group}-ubuntu.json').read_text()) for group in ('gui','wine','guest-tls')}
     records,_=indexes({pkg['Package'] for pins in inputs.values() for pkg in pins})
     items={}
     def add(name,version,path,checksum):
@@ -59,7 +59,7 @@ def packages():
         if name in items and items[name][:2]!=(version,checksum):
             raise ValueError('conflicting binary versions')
         items[name]=(version,checksum,path)
-    for group in ('gui','wine'):
+    for group in ('gui','wine','guest-tls'):
         for pkg in inputs[group]:
             name=pkg['Package']
             if any(records[name][k]!=v for k,v in pkg.items()):
