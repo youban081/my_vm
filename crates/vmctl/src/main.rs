@@ -171,6 +171,7 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
         | ["secure-sim"]
         | ["secure-fetch-sim"]
         | ["secure-fetch-vpn"]
+        | ["secure-fetch-url"]
         | ["secure-wine"]
         | ["secure-wow"]
         | ["secure-gui"]
@@ -184,8 +185,10 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                         backend_kvm::WINE_KERNEL
                     } else if name == "secure-gui" {
                         backend_kvm::GUI_KERNEL
-                    } else if matches!(name, "secure-sim" | "secure-fetch-sim" | "secure-fetch-vpn")
-                    {
+                    } else if matches!(
+                        name,
+                        "secure-sim" | "secure-fetch-sim" | "secure-fetch-vpn" | "secure-fetch-url"
+                    ) {
                         backend_kvm::NET_KERNEL
                     } else {
                         backend_kvm::ANALYSIS_KERNEL
@@ -196,7 +199,7 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                         backend_kvm::WINE_INITRD
                     } else if name == "secure-gui" {
                         backend_kvm::GUI_INITRD
-                    } else if name == "secure-fetch-vpn" {
+                    } else if matches!(name, "secure-fetch-vpn" | "secure-fetch-url") {
                         backend_kvm::DOWNLOAD_INITRD
                     } else {
                         backend_kvm::ANALYSIS_INITRD
@@ -214,6 +217,8 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
                 "wine"
             } else if name == "secure-fetch-vpn" {
                 "fetch-vpn"
+            } else if name == "secure-fetch-url" {
+                "fetch-url"
             } else if name == "secure-fetch-sim" {
                 "fetch-sim"
             } else if name == "secure-sim" {

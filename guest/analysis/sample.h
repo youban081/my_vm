@@ -246,7 +246,7 @@ static void run_sample(int devices, int lower, int upper, unsigned size) {
 #elif defined(GUI)
 1048576
 #else
-65536
+65536 + OUTPUT_MAX - 8192U
 #endif
 ];
     require(size <= sizeof payload && size >= 10);

@@ -254,20 +254,28 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                         json.dumps(obs_summary['counts'], sort_keys=True),
                         flush=True,
                     )
+                    unsolicited = obs_summary['counts'].get('wg_unsolicited_inbound', 0)
+                    if unsolicited:
+                        print('note: unsolicited inbound packets on the tunnel address:',
+                              unsolicited, 'kernel RST replies:',
+                              obs_summary['counts'].get('wg_rst_to_unsolicited', 0),
+                              '(recorded; investigate if this repeats)', flush=True)
                     if report_path is not None:
                         _write_probe_report(report_path, peak_bytes, obs_summary, first, second)
                 else:
+                    require(_recv_framed(control, 16) == b'ready')
                     stage = 'url transfer'
-                    body = _recv_framed(control, MAX_DOWNLOAD_BYTES)
+                    host_name, path = url_parts
+                    stats = probe(control, False, host_name, path, url_mode=True)
+                    envelope = stats.pop('envelope')
+                    # The envelope leaves only after the namespace confirms tunnel removal.
+                    stage = 'url tunnel teardown'
                     obs_raw = _recv_framed(control, 4096)
                     obs_summary = json.loads(obs_raw.decode('ascii'))
                     require(obs_summary.get('independent_packet_capture') is True)
                     require(obs_summary.get('invariants_ok') is True)
                     require(proc.wait(timeout=8) == 0)
-                    try:
-                        envelope = encode_dlf1(body)
-                    finally:
-                        wipe_bytearray(body)
+                    require(stats['plaintext_markers'] == 0)
                     if out_fd is not None:
                         with os.fdopen(out_fd, 'wb', closefd=True) as sink:
                             sink.write(envelope)
@@ -307,6 +315,10 @@ def _write_probe_report(report_path: str, peak_bytes: int, obs_summary: dict,
         'remaining_vm_scopes': 0,
         'independent_packet_capture': obs_summary['independent_packet_capture'],
         'packet_invariants_ok': obs_summary['invariants_ok'],
+        # Allowed but never hidden: unsolicited packets the VPN exit delivered to the tunnel
+        # address, and the kernel's bare RST replies to them (see docs/guest-tls-plan.md).
+        'unsolicited_inbound_packets': obs_summary['counts'].get('wg_unsolicited_inbound', 0),
+        'kernel_rst_to_unsolicited': obs_summary['counts'].get('wg_rst_to_unsolicited', 0),
         'packet_counts': obs_summary['counts'],
     }
     Path(report_path).write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
@@ -338,14 +350,14 @@ class _MarkerScan:
         self.tail = window[-self.keep:]
 
 
-def _relay_tls(left, tcp, control, interrupt, vm):
+def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
     """Move ciphertext between the session manager (seqpacket) and the namespace TCP socket.
 
     The host never holds a TLS key or plaintext: it answers 'U' (upstream) with K/E and 'D'
     (downstream poll) with D+bytes or E. In the interrupt run the carrier is cut as soon as
     the first server ciphertext has been forwarded; relaying continues unchanged.
     """
-    up_scan, down_scan = _MarkerScan(UP_MARKERS), _MarkerScan(DOWN_MARKERS)
+    up_scan, down_scan = _MarkerScan(up_markers), _MarkerScan(DOWN_MARKERS)
     stats = dict(up=0, down=0, polls=0, down_after_cut=0)
     tcp.setblocking(False)
     eof = False
@@ -361,12 +373,17 @@ def _relay_tls(left, tcp, control, interrupt, vm):
         if left not in ready:
             continue
         try:
-            msg = left.recv(1 + 65536 + 1)
+            msg = left.recv(40 + MAX_DOWNLOAD_BYTES + 1)
         except OSError:
             break
         if not msg:
             break
         kind = msg[:1]
+        if msg[:4] == b'DLF1':
+            # URL mode: the session manager releases the envelope after disposal, while the
+            # VM launcher is still exiting. Nothing follows it.
+            stats['envelope'] = msg
+            break
         if kind == b'U' and 1 < len(msg) <= 1 + 65536:
             data = msg[1:]
             up_scan.feed(data)
@@ -410,9 +427,15 @@ def _relay_tls(left, tcp, control, interrupt, vm):
     return stats
 
 
-def probe(control, interrupt):
+def probe(control, interrupt, target_host=HOST, target_path=PATH, url_mode=False):
+    """One download VM session. Probe mode checks the fixed 98-byte file; URL mode returns
+    the session manager's DLF1 envelope (body hash computed in the manager)."""
     global stage
     base = stage
+    say = (lambda *a: None) if url_mode else (lambda *a: print(*a, flush=True))
+    up_markers = UP_MARKERS if not url_mode else tuple(
+        m for m in (b'HTTP/1.1', b'Host: ' + target_host.encode('ascii'),
+                    target_path.encode('ascii')) if len(m) >= 8)
     uid = os.getuid()
     env = dict(
         PATH='/usr/bin:/bin',
@@ -425,7 +448,7 @@ def probe(control, interrupt):
         left.settimeout(12)
         left.sendall(LAUNCHER)
         with subprocess.Popen(
-            [VM, 'secure-fetch-vpn'],
+            [VM, 'secure-fetch-url' if url_mode else 'secure-fetch-vpn'],
             stdin=right,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -444,14 +467,14 @@ def probe(control, interrupt):
                 require(tcp.type == socket.SOCK_STREAM and tcp.getpeername()[1] == 443)
                 stage = base + ' (waiting for guest target request)'
                 if left.recv(8) != b'TLS1':
-                    print('guest did not request a TLS session', flush=True)
+                    say('guest did not request a TLS session')
                     raise ValueError('guest_no_tls1')
                 seed = os.urandom(32)
-                target = f'{int(time.time())}\n{HOST}\n{PATH}\n{seed.hex()}\n'.encode('ascii')
+                target = f'{int(time.time())}\n{target_host}\n{target_path}\n{seed.hex()}\n'.encode('ascii')
                 left.send(b'T' + target)
                 del seed, target
                 stage = base + ' (ciphertext relay)'
-                stats = _relay_tls(left, tcp, control, interrupt, vm)
+                stats = _relay_tls(left, tcp, control, interrupt, vm, up_markers)
             out, err = vm.communicate(timeout=15)
             # Fixed counters and the VM's own fixed status words only; no remote data.
             failure = re.search(rb'(A4 ERROR \d+ \d+|SESSION [a-z]+:|error: [ -~]{1,80})', out + err)
@@ -460,6 +483,7 @@ def probe(control, interrupt):
                      f" cut={stats['carrier_cut']}"
                      + (f", {failure[1].decode('ascii')}" if failure and vm.returncode else '') + ')')
             require(stats['plaintext_markers'] == 0 and stats['up'] > 0 and stats['down'] > 0)
+            require(url_mode or 'envelope' not in stats)
             if interrupt:
                 require(
                     stats['carrier_cut']
@@ -474,6 +498,14 @@ def probe(control, interrupt):
                 return stats
             _send_framed(control, b'done')
             require(vm.returncode == 0 and b'SESSION disposed:' in out and b'http=1 ' in out)
+            if url_mode:
+                # Written by the session manager only after disposal was confirmed.
+                stage = base + ' (download envelope)'
+                envelope = stats.pop('envelope', None) or left.recv(40 + MAX_DOWNLOAD_BYTES + 1)
+                body, _digest = decode_dlf1(envelope)
+                require(0 < len(body) <= MAX_DOWNLOAD_BYTES)
+                stats['envelope'] = envelope
+                return stats
             events = next(l for l in err.splitlines() if l.startswith(b'A4_VALID ')).split()[1:]
             require(len(events) == 36 and events[9] == b'0')
             peak = re.search(rb'worker_peak_bytes=(\d+)', err)
@@ -784,21 +816,23 @@ def inside():
             print('private, metadata and other destinations unreachable', flush=True)
 
         if mode == 'fetch-url':
-            stage = 'TLS url fetch'
-            body = confined(addr, target_host, target_path, MAX_DOWNLOAD_BYTES)
-            try:
-                # Tear down tunnel BEFORE handing downloaded bytes to caller.
-                stage = 'tunnel teardown'
-                relay.kill()
-                relay.wait()
-                run(IP, 'link', 'del', 'wg0')
-                _obs_cmd(obs_sock, b'PHASE wg_deleted')
-                require(not run(IP, '-4', 'route', 'show'))
-                obs_summary = _stop_observer(obs_proc, obs_sock)
-                _send_framed(control, body)
-                _send_framed(control, obs_summary)
-            finally:
-                wipe_bytearray(body)
+            # The guest is the TLS endpoint here too; this namespace only opens TCP.
+            _send_framed(control, b'ready')
+            stage = 'guest TLS url stream'
+            require(_recv_framed(control, 16) == b'connect')
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+                tcp.settimeout(6)
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'wg0\0')
+                tcp.connect((addr, 443))
+                socket.send_fds(control, [b'F'], [tcp.fileno()])
+            require(_recv_framed(control, 16) == b'done')
+            stage = 'tunnel teardown'
+            relay.kill()
+            relay.wait()
+            run(IP, 'link', 'del', 'wg0')
+            _obs_cmd(obs_sock, b'PHASE wg_deleted')
+            require(not run(IP, '-4', 'route', 'show'))
+            _send_framed(control, _stop_observer(obs_proc, obs_sock))
             return
 
         # Probe mode: the guest is the TLS endpoint. This namespace only opens TCP to the

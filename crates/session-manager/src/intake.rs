@@ -146,6 +146,8 @@ pub struct Sample {
     wine: bool,
     wow: bool,
     progress: Option<(usize, usize)>,
+    /// Largest guest stdout body accepted (8 KiB; 64 KiB for a user URL download).
+    output_max: usize,
 }
 
 fn wine_kind(bytes: &[u8], wow: bool) -> Result<u8> {
@@ -342,13 +344,37 @@ fn parse_app_profile(buf: &mut [u8], gui: bool) -> Result<(Identity, usize)> {
     Ok((identity, 24))
 }
 
+const URL_BODY_MAX: usize = 65536;
+/// The in-guest TLS client ends its output with the SHA-256 of the body, so a refused or
+/// interrupted session (which writes nothing, or only part) can never pass as a download.
+const TRAILER: usize = 32;
+
+/// Check "OUT1" + len + body + SHA-256(body) and return the body length.
+fn checked_body(frame: &[u8], max_body: usize) -> Result<usize> {
+    frame_limit(frame, b"OUT1", max_body + TRAILER, 0)?;
+    let n = frame.len() - 8;
+    if n <= TRAILER {
+        return Err("empty download".into());
+    }
+    let (body, trailer) = frame[8..].split_at(n - TRAILER);
+    if Sha256::digest(body)[..] != *trailer {
+        return Err("download not confirmed by the guest client".into());
+    }
+    Ok(n - TRAILER)
+}
+
 // Reuse the locked input buffer. No filename, profile records or guest hash
-// cross this boundary. The existing guest stdout transport caps bodies at 8 KiB.
-fn seal_download(buf: &mut [u8], received: usize) -> Result<usize> {
+// cross this boundary. The analysis image's stdout transport caps bodies at 8 KiB;
+// the download image's init allows 64 KiB.
+// The fixed mock download must be a runnable sample; a user URL body may be any bytes
+// (the review UI only offers handoff for supported formats).
+fn seal_download(buf: &mut [u8], received: usize, max: usize, runnable: bool) -> Result<usize> {
     let frame = buf.get(..received).ok_or("download bounds")?;
-    frame_limit(frame, b"OUT1", 8192, 0)?;
+    frame_limit(frame, b"OUT1", max, 0)?;
     let body = &frame[8..];
-    kind(body)?;
+    if runnable {
+        kind(body)?;
+    }
     let digest = Sha256::digest(body);
     let total = received + digest.len();
     if total > buf.len() {
@@ -452,6 +478,7 @@ impl Sample {
                 wine,
                 wow,
                 progress: None,
+                output_max: 8192,
             },
             identity,
         ))
@@ -513,20 +540,21 @@ impl Sample {
         if self.wine || self.profile.is_none() || self.returned.is_some() {
             return Err("unexpected app reply".into());
         }
-        if !self.gui && data.len() > 40968 {
+        if !self.gui && data.len() > 8 + self.output_max + 32768 {
             return Err("legacy result quota".into());
         }
         if self.gui {
             frame_limit(data, b"OUT1", 8192, 131072)?;
         } else {
-            frame(data, b"OUT1", 8192)?;
+            frame(data, b"OUT1", self.output_max)?;
         }
         self.bytes.wipe();
         self.bytes.bytes_mut()[..data.len()].copy_from_slice(data);
         self.returned = Some(data.len());
         Ok(())
     }
-    pub fn receive_fetch_demo(vpn: bool) -> Result<(Self, Identity)> {
+    pub fn receive_fetch_demo(mode: &str) -> Result<(Self, Identity)> {
+        let vpn = matches!(mode, "fetch-vpn" | "fetch-url");
         let (mut sample, identity) = Self::receive(false, false, false, false)?;
         // fetch-sim: the pinned guest/apps/fetch-demo.c build (mock network only).
         // fetch-vpn: the pinned launcher "#!/bin/sh\nexec /usr/bin/tls-fetch\n" for the
@@ -539,6 +567,13 @@ impl Sample {
         if sample.digest != expected {
             return Err("unexpected mock downloader".into());
         }
+        if mode == "fetch-url" {
+            // Room for the 64 KiB body frame plus the DLF1 digest that later replaces it.
+            let mut big = LockedBytes::new(8 + URL_BODY_MAX + TRAILER + 32768)?;
+            big.bytes_mut()[..sample.length].copy_from_slice(sample.data());
+            sample.bytes = SampleBuf::Locked(big);
+            sample.output_max = URL_BODY_MAX + TRAILER;
+        }
         let mut empty = LockedBytes::new(8)?;
         empty.bytes_mut().copy_from_slice(b"APP1\0\0\0\0");
         sample.profile = Some((empty, 0, 8));
@@ -548,8 +583,8 @@ impl Sample {
     pub fn verify_receipt(&self) -> Result<()> {
         let n = self.returned.ok_or("missing receipt")?;
         let frame = &self.bytes.bytes()[..n];
-        frame_limit(frame, b"OUT1", 98, 0)?;
-        check_asset(&frame[8..])?;
+        let len = checked_body(frame, 98)?;
+        check_asset(&frame[8..8 + len])?;
         self.check_cancel()
     }
 
@@ -564,7 +599,32 @@ impl Sample {
     pub fn release_download(mut self) -> Result<()> {
         self.check_fetch_demo()?;
         let received = self.returned.take().ok_or("missing download")?;
-        self.returned = Some(seal_download(self.bytes.bytes_mut(), received)?);
+        self.returned = Some(seal_download(self.bytes.bytes_mut(), received, 8192, true)?);
+        self.send_result()
+    }
+
+    /// User URL download: a body of up to 64 KiB from the in-guest TLS client.
+    pub fn check_url_download(&self) -> Result<()> {
+        let n = self.returned.ok_or("missing download")?;
+        checked_body(&self.bytes.bytes()[..n], URL_BODY_MAX)?;
+        self.check_cancel()
+    }
+
+    pub fn release_url_download(mut self) -> Result<()> {
+        self.check_url_download()?;
+        let received = self.returned.take().ok_or("missing download")?;
+        // Drop the verified trailer: the envelope carries the body and its digest.
+        let len = checked_body(&self.bytes.bytes()[..received], URL_BODY_MAX)?;
+        let buf = self.bytes.bytes_mut();
+        buf[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        buf[8 + len..received].fill(0);
+        let received = 8 + len;
+        self.returned = Some(seal_download(
+            self.bytes.bytes_mut(),
+            received,
+            URL_BODY_MAX,
+            false,
+        )?);
         self.send_result()
     }
 
@@ -640,22 +700,56 @@ mod tests {
         let frame = b"OUT1\x12\0\0\0#!/bin/sh\nexit 23\n";
         buf[..frame.len()].copy_from_slice(frame);
         for n in [0, 7, frame.len() - 1, frame.len() + 1, usize::MAX] {
-            assert!(seal_download(&mut buf, n).is_err());
+            assert!(seal_download(&mut buf, n, 8192, true).is_err());
         }
-        assert!(seal_download(&mut buf[..40], frame.len()).is_err());
+        assert!(seal_download(&mut buf[..40], frame.len(), 8192, true).is_err());
         buf[8] = 0;
-        assert!(seal_download(&mut buf, frame.len()).is_err());
+        assert!(seal_download(&mut buf, frame.len(), 8192, true).is_err());
         buf[8] = b'#';
-        let n = seal_download(&mut buf, frame.len()).unwrap();
+        let n = seal_download(&mut buf, frame.len(), 8192, true).unwrap();
         assert_eq!(&buf[40..n], &frame[8..]);
         assert_eq!(&buf[8..40], &Sha256::digest(&frame[8..])[..]);
-        assert!(seal_download(&mut buf, n).is_err());
+        assert!(seal_download(&mut buf, n, 8192, true).is_err());
         let mut max = vec![b'a'; 40 + 8193];
         max[..frame.len()].copy_from_slice(frame);
         max[4..8].copy_from_slice(&8193u32.to_le_bytes());
-        assert!(seal_download(&mut max, 8 + 8193).is_err());
+        assert!(seal_download(&mut max, 8 + 8193, 8192, true).is_err());
         max[4..8].copy_from_slice(&8192u32.to_le_bytes());
-        assert_eq!(seal_download(&mut max, 8 + 8192).unwrap(), 40 + 8192);
+        assert_eq!(
+            seal_download(&mut max, 8 + 8192, 8192, true).unwrap(),
+            40 + 8192
+        );
+        // The download image's 64 KiB limit applies only where it is asked for.
+        let mut url = vec![b'a'; 40 + URL_BODY_MAX];
+        url[..frame.len()].copy_from_slice(frame);
+        url[4..8].copy_from_slice(&(URL_BODY_MAX as u32).to_le_bytes());
+        assert!(seal_download(&mut url.clone(), 8 + URL_BODY_MAX, 8192, true).is_err());
+        assert_eq!(
+            seal_download(&mut url, 8 + URL_BODY_MAX, URL_BODY_MAX, false).unwrap(),
+            40 + URL_BODY_MAX
+        );
+    }
+
+    #[test]
+    fn guest_download_needs_matching_digest_trailer() {
+        let body = b"#!/bin/sh\nexit 0\n";
+        let mut frame = b"OUT1".to_vec();
+        frame.extend_from_slice(&((body.len() + TRAILER) as u32).to_le_bytes());
+        frame.extend_from_slice(body);
+        frame.extend_from_slice(&Sha256::digest(body));
+        assert_eq!(checked_body(&frame, URL_BODY_MAX).unwrap(), body.len());
+        // A refusal message, a truncated body or a flipped byte never passes.
+        let mut text = b"OUT1\x19\0\0\0".to_vec();
+        text.extend_from_slice(b"TLS refused: certificate\n");
+        assert!(checked_body(&text, URL_BODY_MAX).is_err());
+        let mut bad = frame.clone();
+        bad[9] ^= 1;
+        assert!(checked_body(&bad, URL_BODY_MAX).is_err());
+        assert!(checked_body(&frame[..frame.len() - 1], URL_BODY_MAX).is_err());
+        assert!(checked_body(&frame, body.len() - 1).is_err());
+        let mut empty = b"OUT1\x20\0\0\0".to_vec();
+        empty.extend_from_slice(&Sha256::digest(b""));
+        assert!(checked_body(&empty, URL_BODY_MAX).is_err());
     }
 
     use super::*;
@@ -708,6 +802,7 @@ mod tests {
             wine: true,
             wow: false,
             progress: None,
+            output_max: 8192,
         };
         let mut first = b"WOUT".to_vec();
         first.extend_from_slice(&65540u32.to_le_bytes());

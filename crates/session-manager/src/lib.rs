@@ -77,7 +77,7 @@ impl Case {
             "linux" => Ok(Self::Linux),
             "analysis" | "display" | "file" | "app" => Ok(Self::Analysis),
             "sim" | "fetch-sim" => Ok(Self::MockNet),
-            "fetch-vpn" => Ok(Self::Download),
+            "fetch-vpn" | "fetch-url" => Ok(Self::Download),
             "gui" => Ok(Self::Gui),
             "wine" => Ok(Self::Wine),
             "wow" => Ok(Self::Wow),
@@ -808,7 +808,7 @@ pub fn watchdog(mode: &str, id: &str) -> Result<()> {
             "gui" => BrokerMode::Gui,
             "wine" => BrokerMode::Wine,
             "wow" => BrokerMode::Wow,
-            "file" | "app" | "sim" | "fetch-sim" | "fetch-vpn" => BrokerMode::File,
+            "file" | "app" | "sim" | "fetch-sim" | "fetch-vpn" | "fetch-url" => BrokerMode::File,
             _ => BrokerMode::Fixture,
         };
         let report = broker(&diagnostics, broker_mode)?;
@@ -1005,6 +1005,9 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
                         615
                     } else if mode == "display" {
                         60
+                    } else if matches!(mode, "fetch-vpn" | "fetch-url") {
+                        // A real TLS session over the VPN; the VM's own alarm is 55 s.
+                        45
                     } else {
                         12
                     })
@@ -1037,7 +1040,7 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
     })();
     drop(lease);
     // The mock download cannot leave the controller before cleanup succeeds.
-    let pending = if mode == "fetch-sim" && outcome.is_ok() {
+    let pending = if matches!(mode, "fetch-sim" | "fetch-url") && outcome.is_ok() {
         disk.take().and_then(disk::Disk::into_sample)
     } else {
         None
@@ -1060,6 +1063,8 @@ pub fn manager(mode: &str, id: &str) -> Result<()> {
     store.finish()?;
     if outcome.is_ok() && mode == "fetch-sim" {
         pending.ok_or("missing download")?.release_download()?;
+    } else if outcome.is_ok() && mode == "fetch-url" {
+        pending.ok_or("missing download")?.release_url_download()?;
     }
     println!(
         "SESSION disposed: key wiped, encrypted overlay retired, worker cgroup empty; case={}",

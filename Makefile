@@ -57,10 +57,13 @@ test-download-vpn: ## Opt-in live VPN check over the real internet: MY_VM_LIVE_V
 	$(MAKE) build clean-check .tools/bin/download-guard.so
 	$(PYTHON) -I tools/download_gateway.py --report docs/evidence/download-vpn.json
 	$(MAKE) clean-check
+	$(PYTHON) -I -B tools/check_download_url_live.py
+	$(MAKE) clean-check
 
 test-guest-tls: ## Pin and verify Mbed TLS + CA packages, then run the local in-guest TLS client checks (loopback only)
 	$(PYTHON) -B tools/prepare_guest_tls.py
 	$(PYTHON) -I -B tools/check_guest_tls.py
+	-$(PYTHON) -I -B tools/check_guest_tls_updates.py  # report-only: exit 3 = newer Ubuntu package to re-pin
 
 test-download: build ## Exercise the pinned mock download, GTK review UI, and offline handoff, one VM at a time
 	$(PYTHON) tools/check_download_vm.py

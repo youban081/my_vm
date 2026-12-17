@@ -26,6 +26,11 @@ def sh(*args, cwd):
 
 
 def main():
+    for command in ('secure-fetch-vpn', 'secure-fetch-url'):
+        run_case(command)
+
+
+def run_case(command):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         sh('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
@@ -56,7 +61,7 @@ def main():
             with tcp, left, right:
                 left.settimeout(12)
                 left.sendall(LAUNCHER)
-                with subprocess.Popen([VM, 'secure-fetch-vpn'], stdin=right,
+                with subprocess.Popen([VM, command], stdin=right,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       cwd=ROOT, env=env) as vm:
                     right.close()
@@ -65,6 +70,13 @@ def main():
                     left.send(b'T' + target.encode('ascii'))
                     stats = _relay_tls(left, tcp, None, False, vm)
                     out, err = vm.communicate(timeout=15)
+                # A refused session must not leave a download envelope behind.
+                left.setblocking(False)
+                try:
+                    left_over = left.recv(1)
+                except BlockingIOError:
+                    left_over = b''
+                assert not left_over, 'refused session emitted data'
         finally:
             server.kill()
             server.wait()
@@ -77,7 +89,7 @@ def main():
         (vm.returncode, out[-300:], err[-300:])
     # TLS alert 48 (unknown_ca) sent by the guest after it checked the server chain.
     assert b'alert unknown ca' in text and b'alert number 48' in text, 'no unknown_ca alert'
-    print('download stream: guest refused an untrusted server through the ciphertext relay;'
+    print(f'download stream ({command}): guest refused an untrusted server through the ciphertext relay;'
           f" up={stats['up']} down={stats['down']} polls={stats['polls']};"
           ' no plaintext on the host; nothing delivered; VM disposed')
 

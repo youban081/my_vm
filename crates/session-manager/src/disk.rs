@@ -49,8 +49,8 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
             Ok(())
         });
     }
-    let (sample, identity) = if matches!(mode, "fetch-sim" | "fetch-vpn") {
-        let (s, id) = intake::Sample::receive_fetch_demo(mode == "fetch-vpn")?;
+    let (sample, identity) = if matches!(mode, "fetch-sim" | "fetch-vpn" | "fetch-url") {
+        let (s, id) = intake::Sample::receive_fetch_demo(mode)?;
         (Some(s), id)
     } else if matches!(mode, "file" | "app" | "sim" | "gui" | "wine" | "wow") {
         let (s, id) = intake::Sample::receive(
@@ -63,7 +63,7 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
     } else {
         (None, intake::Identity::random()?)
     };
-    let netsim = if matches!(mode, "sim" | "fetch-sim" | "fetch-vpn") {
+    let netsim = if matches!(mode, "sim" | "fetch-sim" | "fetch-vpn" | "fetch-url") {
         Some(netsim::NetSimClient::spawn(parent, id)?)
     } else {
         None
@@ -74,6 +74,9 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
             196608
         } else if mode == "app" {
             40969
+        } else if mode == "fetch-url" {
+            // OUT1 frame: body of up to 64 KiB + SHA-256 trailer (download image init).
+            8 + 65536 + 32 + 32768 + 1
         } else {
             display::PIXELS + 2
         })?,
@@ -87,7 +90,7 @@ pub(super) fn attach(cmd: &mut Command, mode: &str, parent: &Path, id: &str) -> 
         profiled: false,
         code_cursor: 0,
         net_frames: 0,
-        release_pending: mode == "fetch-vpn",
+        release_pending: matches!(mode, "fetch-vpn" | "fetch-url"),
         down_closed: false,
         gui: (matches!(mode, "gui" | "wine" | "wow")).then(display::GuiConsole::new),
         reads: 0,
@@ -382,7 +385,7 @@ impl Disk {
         }
         if let Some(sim) = self.netsim.take() {
             let stats = sim.finish()?;
-            if matches!(mode, "fetch-sim" | "fetch-vpn")
+            if matches!(mode, "fetch-sim" | "fetch-vpn" | "fetch-url")
                 && (stats.dns == 0 || stats.http != 1 || stats.flood)
             {
                 return Err("mock download traffic mismatch".into());
@@ -406,11 +409,13 @@ impl Disk {
             if !self.profiled {
                 return Err("missing profile query".into());
             }
+            if matches!(mode, "fetch-vpn" | "fetch-url") && self.release_pending {
+                return Err("download was not requested".into());
+            }
             if mode == "fetch-vpn" {
-                if self.release_pending {
-                    return Err("download was not requested".into());
-                }
                 s.verify_receipt()?;
+            } else if mode == "fetch-url" {
+                s.check_url_download()?;
             } else if mode == "fetch-sim" {
                 s.check_fetch_demo()?;
             } else {

@@ -31,10 +31,19 @@
 | G5 이미지 | `tools/prepare_download_image.py`가 고정 해시를 확인한 `analysis.cpio.xz` 뒤에 결정적 cpio(클라이언트 `/usr/bin/tls-fetch`, CA 묶음 `/etc/ssl/my_vm-ca-bundle.pem`)를 이어 `download.cpio.xz`를 만들고 해시를 `crates/backend-kvm/src/download_hash.rs`에 고정한다. 분석 이미지는 바뀌지 않는다. 새 VM 종류 `Download`(작업자 이름 `download`, 24 MiB, 송신 프레임 한도 4096). 표본은 고정 실행기 `#!/bin/sh\nexec /usr/bin/tls-fetch\n`이며 세션 관리자가 해시를 확인한다. 증거: [download-image.json](evidence/download-image.json). | **완료** (2026-12-17) |
 | G6 실측 | 오프라인: `tools/check_download_stream.py`(`make test-download`에 포함)가 같은 경로를 루프백 `openssl s_server`(임시 인증서)에 연결한다. 게스트가 alert 48(unknown_ca)로 거부하고, 아무것도 전달하지 않고, VM이 폐기됨을 확인했다. 실제: `MY_VM_LIVE_VPN=1 make test-download-vpn` 연속 6회 통과(관측기 일시 실패 1회 이후, 아래 참고). 게스트가 archive.ubuntu.com과 TLS 1.3을 맺고 98바이트를 받았고, 세션 관리자가 해시를 확인했다. 호스트 중계 바이트 상향 483·하향 5718, 평문 표식(요청 경로, `Host: `, `HTTP/1.1 200`, `Content-Length`, `Origin: Ubuntu` 등) 0건. 두 번째 VM은 서버의 첫 암호문을 넘긴 뒤 운반 경로를 끊었고(게스트는 이미 암호화된 요청을 보낸 상태), 끊은 뒤 들어온 바이트 0, 전달 없음, 폐기 확인. 작업자 최고 메모리 24,285,184 B(한도 128 MiB). | **완료** (2026-12-17) |
 
+## GUI URL 다운로드 이전 (2026-12-17, 사용자: "너가 추천하는 방법으로 진행 해줘")
+
+- `--fetch-url`도 이제 같은 경로를 쓴다. 게이트웨이는 사용자 URL을 검사(`validate_https_url`)한 뒤 호스트·경로를 `/tls-target` 응답에 넣고, 새 명령 `vmctl secure-fetch-url`(VM 종류 `Download`, 세션 모드 `fetch-url`)을 실행한다. 네임스페이스는 TCP만 열고, 세션 관리자는 VM 폐기를 확인한 뒤에만 DLF1 봉투를 내놓으며, 게이트웨이는 터널 삭제와 관측기 요약을 받은 뒤에만 봉투를 GUI로 넘긴다. GUI 코드는 바뀌지 않았다.
+- **64 KiB 결과 통로**: 분석 이미지의 init은 표준 출력 결과를 8 KiB로 제한한다. 다운로드 이미지만 같은 `init.c`를 `-DOUTPUT_MAX=65568U`로 빌드해 `/init`을 교체한다(`tools/prepare_download_image.py`가 원래 cpio를 읽어 그대로 재구성되는지 확인한 뒤 교체). `app.h`·`sample.h` 수정은 줄 수를 유지해 분석 init 바이너리가 바이트 단위로 같다(`require()`가 `__LINE__`을 기록하므로 줄 수가 바뀌면 고정 해시가 바뀐다).
+- **성공 확인 꼬리표**: 처음 연결해 보니 게스트가 인증서를 거부하면 오류 문구("TLS refused: certificate")가 결과 파일(표준 출력과 표준 오류 공유)로 나가고, 세션 관리자가 그 25바이트를 다운로드 본문으로 봉인했다. 지금은 게스트 모드에서 오류를 출력하지 않고, 성공 시 본문 뒤에 SHA-256 32바이트를 붙인다. 세션 관리자는 꼬리표가 맞을 때만 받아들이고(고정 시험의 98바이트 수신도 같음) 꼬리표를 떼고 봉인한다. 단위 시험이 오류 문구, 잘린 본문, 뒤집힌 바이트, 빈 본문을 거부하는지 확인한다.
+- 사용자 URL 본문은 형식(셸·ELF)을 검사하지 않고 봉인한다. 기존처럼 GUI 검토 화면이 지원 형식일 때만 분석 VM 인계를 허용한다.
+- 다운로드 세션의 감시 시한은 12초에서 45초로 늘렸다(VM 자체 알람은 55초). 실제 VPN 위 TLS 세션이 12초를 넘을 수 있어서다.
+- 실측: 서명된 Ubuntu resolute InRelease에 크기·SHA-256이 있는 33,457바이트 파일(8 KiB 통로로는 불가능한 크기)을 `tools/check_download_url_live.py`로 받아 해시 일치를 확인했다. `make test-download-vpn`에 포함했고 2회 연속 통과했다. 오프라인 종단 시험도 `secure-fetch-url`로 같은 거부 경로와 "봉투 없음"을 확인한다.
+- 게이트웨이의 제한된 TLS 처리기는 이제 출구 확인(1.1.1.1)과 DoH 이름 조회에만 쓴다. 이 둘은 고정 주소에 대한 게이트웨이 자체 점검이고 사용자 파일이 아니다.
+
 ## 남은 일
 
-- GUI의 `--fetch-url` 경로는 아직 게이트웨이의 제한된 처리기에서 TLS를 끝낸다. 같은 게스트 경로로 옮기려면 대상 URL을 `/tls-target`으로 넘기고, 응답 본문(최대 64 KiB)을 받는 UI 흐름을 다시 짜야 한다.
-- CVE-2026-25835 수정판으로 고정 갱신(위 참고).
-- 관측기 불변식 실패 1회(`wg_tcp_other`, `wg_unexpected_dst`)는 원인을 확인하지 못했다. 공유 VPN 출구로 들어온 요청하지 않은 패킷과 커널의 RST 응답이라는 가설에 맞춰, 이제 이 둘만 따로 센다(`wg_unsolicited_inbound`, `wg_rst_to_unsolicited`). 그 밖의 예상 밖 목적지나 포트는 여전히 실패다. 다시 일어나면 어느 쪽인지 기록된다.
+- CVE-2026-25835: 해결로 표시하지 않는다. `tools/check_guest_tls_updates.py`(`make test-guest-tls`에서 보고만 함, 종료 코드 3 = 새 버전 있음)가 이 컴퓨터의 resolute·updates·security 색인에서 더 새 패키지가 보이면 알린다. 보이면 `tools/prepare_guest_tls.py`로 서명 체인을 검증해 고정을 바꾼다.
+- 관측기 불변식 실패 1회(`wg_tcp_other`, `wg_unexpected_dst`)는 원인을 확인하지 못했다. 공유 VPN 출구로 들어온 요청하지 않은 패킷과 커널의 RST 응답이라는 가설에 맞춰 이 둘만 따로 센다(`wg_unsolicited_inbound`, `wg_rst_to_unsolicited`). 숨기지 않는다: 보고서(`unsolicited_inbound_packets`, `kernel_rst_to_unsolicited`)에 항상 기록하고, 0이 아니면 실행 출력에 "investigate if this repeats" 안내를 낸다. 우리 쪽에서 시작한 그 밖의 예상 밖 목적지나 포트는 여전히 실패다. 다시 나타나면 원인을 조사한다.
 
-고정 시험 대상(Ubuntu 메타데이터 파일)에 대해서는 게스트 내부 TLS가 완료됐다. 사용자 URL 다운로드(GUI)는 위의 남은 일이 끝나기 전까지 완료로 표시하지 않는다.
+고정 시험 대상과 GUI의 사용자 URL 다운로드 모두 게스트 내부 TLS로 동작한다. 범위는 한 VPN 프로필·한 네트워크에서의 실측이다.

@@ -1,10 +1,12 @@
 {
-  "download_sha256": "d762b5f7c4fb43809c917884115212083766b0706201b43452465ff21661d4ec",
-  "download_bytes": 1371756,
+  "download_sha256": "22d361a1c36dfd393626e7247db7000920eb0ef264fc791409d7837a439f3e33",
+  "download_bytes": 1371696,
   "base_analysis_sha256": "2a1f0d16076bd54742339a681565ec39f441d4c2795428db3ce07bfbdb2c02fb",
-  "client_sha256": "fb9aeb4cde5d946d707ee6ade46e9e1b122f965d5963d08c2aae9e1e7b7899d1",
+  "client_sha256": "bc04f617db4c96b24c7e89c00c9e838a4be2018626c11bfe6aa122310b669d1b",
   "client_bytes": 813480,
   "ca_bundle_sha256": "b918b8b1a591680e401da3b0d4226d6fad4dada17e1e0186520da2b4b9e88355",
+  "init_sha256": "65d2838ffd60a7bdd13b4bb1736395756fb3089db891d31d39c9d8b579f17a3e",
+  "init_output_max": 65568,
   "mbedtls": "3.6.5-0.1ubuntu2",
   "flags": [
     "-std=c23",

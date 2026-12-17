@@ -9,7 +9,7 @@
 //      DRBG personalization in addition to the kernel's own randomness.
 //   2. Connect to the mock gateway on TCP 443. The gateway relays ciphertext only.
 //   3. Verify the HTTP response (200, Content-Length <= 64 KiB, no encodings) and write the
-//      body to stdout. Headers never leave the guest.
+//      body followed by its SHA-256 to stdout. Headers never leave the guest.
 //
 // Loopback test mode: tls-probe <host> <path>
 //   Ciphertext on fd 0/1, raw response (headers + body) on fd 3. Used by
@@ -28,6 +28,7 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/platform_util.h>
+#include <mbedtls/sha256.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
@@ -67,8 +68,11 @@ time_t time(time_t *out) {
     return t;
 }
 
+// In guest mode stdout and stderr share the result file, so failures print nothing there:
+// the host accepts a result only if it ends with the SHA-256 of the body before it.
+static bool quiet;
 static int fail(const char *stage) {
-    dprintf(2, "TLS refused: %s\n", stage);
+    if (!quiet) dprintf(2, "TLS refused: %s\n", stage);
     return 1;
 }
 
@@ -262,6 +266,7 @@ static bool parse_response(unsigned char *data, size_t n, unsigned char **body, 
 
 int main(int argc, char **argv) {
     bool guest = argc == 1;
+    quiet = guest;
     if (!guest && (argc != 3 || !valid_host(argv[1]) || !valid_path(argv[2])))
         return fail("arguments");
     if (guest) {
@@ -366,7 +371,11 @@ int main(int argc, char **argv) {
             rc = fail("response");
             goto out;
         }
-        if (write(1, body, blen) != (ssize_t)blen) {
+        // Body, then its SHA-256: a partial or missing write cannot pass the host check.
+        unsigned char digest[32];
+        if (blen == 0 || mbedtls_sha256(body, blen, digest, 0) != 0 ||
+            write(1, body, blen) != (ssize_t)blen ||
+            write(1, digest, sizeof digest) != (ssize_t)sizeof digest) {
             rc = fail("output");
             goto out;
         }

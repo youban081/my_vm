@@ -1,6 +1,4 @@
-// PID 1 owns the app channel. No host path or vault key crosses it.
-// x86-64 little endian: magic, u32 stream length, stream, then zero or
-// more (u8 name length, u32 size, name, contents) records.
+// PID 1 owns the app channel (no host path or vault key): LE magic, u32 stream length, stream, then (u8 name len, u32 size, name, contents) records. Line count is fixed: require() logs __LINE__ and the pinned init hash depends on it.
 #define APP_HOME "/home/app"
 #ifdef WINE
 #include "wine-transfer.h"
@@ -20,7 +18,9 @@ static char wine_target[225]="C:\\VM-Input.exe";
 #define STATE_MAX 32768U
 #define APP_FILES 8U
 #endif
+#ifndef OUTPUT_MAX // the download image (tools/prepare_download_image.py) passes 65568U
 #define OUTPUT_MAX 8192U
+#endif
 
 static unsigned word(const unsigned char *p) {
     unsigned n;
