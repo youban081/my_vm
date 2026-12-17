@@ -15,7 +15,7 @@ mod intake;
 mod netsim;
 
 use events::broker;
-pub use events::broker_main;
+pub use events::{BrokerMode, broker_main};
 pub use netsim::netsim_main;
 pub use session_store::vault_custody::custody_main;
 use session_store::{BLOCK_SIZE, SessionRoot};
@@ -793,11 +793,14 @@ pub fn watchdog(mode: &str, id: &str) -> Result<()> {
                 ));
             }
         }
-        let report = if matches!(mode, "gui" | "wine" | "wow") {
-            events::gui_report(&diagnostics, matches!(mode, "wine" | "wow"), mode == "wow")?
-        } else {
-            broker(&diagnostics, matches!(mode, "file" | "app" | "sim" | "gui"))?
+        let broker_mode = match mode {
+            "gui" => BrokerMode::Gui,
+            "wine" => BrokerMode::Wine,
+            "wow" => BrokerMode::Wow,
+            "file" | "app" | "sim" => BrokerMode::File,
+            _ => BrokerMode::Fixture,
         };
+        let report = broker(&diagnostics, broker_mode)?;
         eprintln!("A4_VALID {report}");
     }
     match result {

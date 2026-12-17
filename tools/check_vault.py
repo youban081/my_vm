@@ -181,6 +181,20 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.v.read_small('keep.txt'), b'before-rotation')
         self.assertEqual(self.v.read_small('after.txt'), b'after-rotation')
 
+    def test_password_rotation_fails_closed_if_commit_fails_after_replace(self):
+        self.v.save_note('persist.txt', 'must-survive')
+        rotated_pw = secrets.token_urlsafe(24)
+        with patch.object(self.v.custody, 'commit_master', side_effect=OSError('custody lost')):
+            with self.assertRaises(OSError):
+                self.v.change_password(self.password, rotated_pw)
+        # Vault must be locked fail-closed instead of staying open with stale salt/key.
+        self.assertIsNone(self.v.key)
+        self.assertIsNone(self.v.custody)
+        self.assertIsNone(self.v.lock_fd)
+        # On-disk catalog already committed rotated_pw and opens cleanly with it.
+        self.v.unlock(rotated_pw)
+        self.assertEqual(self.v.read_small('persist.txt'), b'must-survive')
+
     def test_custody_rejects_unauthenticated_rotation_and_locks_out(self):
         self.v.save_note('guard.txt', 'sealed')
         bad_key = bytearray(b'\x11' * 32)

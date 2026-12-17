@@ -112,7 +112,35 @@ fn parse(raw: &[u8]) -> Option<Vec<(u32, u32)>> {
     parse_mode(raw, false)
 }
 
-pub fn broker_main(file: bool) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokerMode {
+    Fixture,
+    File,
+    Gui,
+    Wine,
+    Wow,
+}
+
+impl BrokerMode {
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Fixture => "__secure-broker-v1",
+            Self::File => "__secure-file-broker-v1",
+            Self::Gui => "__secure-gui-broker-v1",
+            Self::Wine => "__secure-wine-broker-v1",
+            Self::Wow => "__secure-wow-broker-v1",
+        }
+    }
+
+    fn expected_fields(self) -> usize {
+        match self {
+            Self::Fixture => 20,
+            Self::File | Self::Gui | Self::Wine | Self::Wow => 36,
+        }
+    }
+}
+
+pub fn broker_main(mode: BrokerMode) -> Result<()> {
     security::lock_broker()?;
     let mut raw = [0; MAX_INPUT + 1];
     let mut len = 0;
@@ -124,7 +152,13 @@ pub fn broker_main(file: bool) -> Result<()> {
         }
         len += n;
     }
-    let rows = parse_mode(&raw[..len], file).ok_or("invalid event stream")?;
+    let rows = match mode {
+        BrokerMode::Fixture => parse_mode(&raw[..len], false).ok_or("invalid event stream")?,
+        BrokerMode::File => parse_mode(&raw[..len], true).ok_or("invalid event stream")?,
+        BrokerMode::Gui => parse_gui_report(&raw[..len], false, false)?,
+        BrokerMode::Wine => parse_gui_report(&raw[..len], true, false)?,
+        BrokerMode::Wow => parse_gui_report(&raw[..len], true, true)?,
+    };
     let mut output = std::io::stdout().lock();
     for (us, value) in rows {
         write!(output, "{us} {value} ").map_err(|_| "broker output")?;
@@ -133,17 +167,13 @@ pub fn broker_main(file: bool) -> Result<()> {
 }
 
 // Called only after worker disposal. No untrusted strings on the control pipe.
-pub(super) fn broker(raw: &[u8], file: bool) -> Result<String> {
+pub(super) fn broker(raw: &[u8], mode: BrokerMode) -> Result<String> {
     if raw.len() > MAX_INPUT {
         return Err("event quota".into());
     }
     let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     cmd.env_clear()
-        .arg(if file {
-            "__secure-file-broker-v1"
-        } else {
-            "__secure-broker-v1"
-        })
+        .arg(mode.arg())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -151,7 +181,7 @@ pub(super) fn broker(raw: &[u8], file: bool) -> Result<String> {
     security::close_extra_fds(&mut cmd, None);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let expected_fields = if file { 36 } else { 20 };
+    let expected_fields = mode.expected_fields();
     let result = (|| {
         child
             .stdin
@@ -206,59 +236,77 @@ fn gui_number(s: &str) -> Option<u32> {
     }
 }
 // GUI uses a separate parser because interactive sessions exceed file-analysis time limits.
-pub(super) fn gui_report(raw: &[u8], wine: bool, wow: bool) -> Result<String> {
+fn parse_gui_report(raw: &[u8], wine: bool, wow: bool) -> Result<Vec<(u32, u32)>> {
     if raw.len() > 1024 || !raw.ends_with(b"\n") {
         return Err("GUI event quota".into());
     }
     let text = std::str::from_utf8(raw).map_err(|_| "GUI event encoding")?;
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(18);
     let mut last = 0;
     for (i, line) in text.split_terminator('\n').enumerate() {
         if i >= 18 || line.len() > 64 {
             return Err("GUI event count or line length".into());
         }
-        let f: Vec<_> = line.split(' ').collect();
-        if f.len() != 5
-            || f[0] != "A4"
-            || number(f[1]) != Some(i as u32 + 1)
-            || f[3] != FILE_KINDS[i]
-        {
+        let mut fields = line.split(' ');
+        if fields.next() != Some("A4") || fields.next().and_then(number) != Some(i as u32 + 1) || {
+            let t_str = fields.next().ok_or("GUI event schema")?;
+            let kind = fields.next().ok_or("GUI event schema")?;
+            let v_str = fields.next().ok_or("GUI event schema")?;
+            if kind != FILE_KINDS[i] || fields.next().is_some() {
+                return Err("GUI event schema".into());
+            }
+            let t = gui_number(t_str).ok_or("GUI time")?;
+            let v = gui_number(v_str).ok_or("GUI value")?;
+            let bound = match i {
+                0 => v == 2604,
+                1 if wow => matches!(v, 3 | 4),
+                1 if wine => v == 3,
+                1 => matches!(v, 1 | 2),
+                2 if wow => (80..=100_663_304).contains(&v),
+                2 if wine => (80..=7_340_040).contains(&v),
+                2 => (10..=1_048_576).contains(&v),
+                3 => (2..=4_194_304).contains(&v),
+                4 => v <= 255 || (257..=320).contains(&v),
+                5 if wow => v <= 393_216,
+                5 => v <= 98_304,
+                6 | 7 => v <= 600000000,
+                8 => v <= 32,
+                9 | 10 => v <= 256,
+                11 => v <= 3,
+                12 => v <= 64,
+                13 | 14 => v <= 256,
+                15 | 16 => v <= 1024,
+                17 => v == 18,
+                _ => false,
+            };
+            if !bound || t < last || t > 600000000 {
+                return Err("GUI event bounds".into());
+            }
+            last = t;
+            result.push((t, v));
+            false
+        } {
             return Err("GUI event schema".into());
         }
-        let t = gui_number(f[2]).ok_or("GUI time")?;
-        let v = gui_number(f[4]).ok_or("GUI value")?;
-        let bound = match i {
-            0 => v == 2604,
-            1 if wow => matches!(v, 3 | 4),
-            1 if wine => v == 3,
-            1 => matches!(v, 1 | 2),
-            2 if wow => (80..=100_663_304).contains(&v),
-            2 if wine => (80..=7_340_040).contains(&v),
-            2 => (10..=1_048_576).contains(&v),
-            3 => (2..=4_194_304).contains(&v),
-            4 => v <= 255 || (257..=320).contains(&v),
-            5 if wow => v <= 393_216,
-            5 => v <= 98_304,
-            6 | 7 => v <= 600000000,
-            8 => v <= 32,
-            9 | 10 => v <= 256,
-            11 => v <= 3,
-            12 => v <= 64,
-            13 | 14 => v <= 256,
-            15 | 16 => v <= 1024,
-            17 => v == 18,
-            _ => false,
-        };
-        if !bound || t < last || t > 600000000 {
-            return Err("GUI event bounds".into());
-        }
-        last = t;
-        result.push(format!("{t} {v}"));
     }
     if result.len() != 18 {
         return Err("GUI events missing".into());
     }
-    Ok(result.join(" "))
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(super) fn gui_report(raw: &[u8], wine: bool, wow: bool) -> Result<String> {
+    let rows = parse_gui_report(raw, wine, wow)?;
+    let mut out = String::new();
+    for (i, (t, v)) in rows.into_iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(out, "{t} {v}");
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

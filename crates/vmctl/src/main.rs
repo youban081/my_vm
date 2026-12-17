@@ -125,14 +125,23 @@ fn secure_command(args: &[std::ffi::OsString]) -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let result: Result<(), String> = match values.as_slice() {
-        ["__secure-broker-v1"] | ["__secure-file-broker-v1"] => {
-            return Some(
-                if session_manager::broker_main(name == "__secure-file-broker-v1").is_ok() {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                },
-            );
+        ["__secure-broker-v1"]
+        | ["__secure-file-broker-v1"]
+        | ["__secure-gui-broker-v1"]
+        | ["__secure-wine-broker-v1"]
+        | ["__secure-wow-broker-v1"] => {
+            let mode = match name {
+                "__secure-file-broker-v1" => session_manager::BrokerMode::File,
+                "__secure-gui-broker-v1" => session_manager::BrokerMode::Gui,
+                "__secure-wine-broker-v1" => session_manager::BrokerMode::Wine,
+                "__secure-wow-broker-v1" => session_manager::BrokerMode::Wow,
+                _ => session_manager::BrokerMode::Fixture,
+            };
+            return Some(if session_manager::broker_main(mode).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
         ["__secure-vault-v1"] => {
             return Some(if session_manager::custody_main().is_ok() {

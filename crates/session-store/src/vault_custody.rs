@@ -8,9 +8,64 @@ pub const CHUNK: usize = 65536;
 pub const MAX_ITEMS: usize = 1024;
 const MAGIC: &[u8; 9] = b"VMFOLDER2";
 const CATALOG_HEADER: usize = 25; // MAGIC(9) + salt(16)
-const MAX_PACKET: usize = CHUNK + 64;
 const MAX_CATALOG_BYTES: usize = 512 * 1024;
+const MAX_REPLY_BYTES: usize = MAX_CATALOG_BYTES + 64;
 const MAX_AUTH_FAILURES: u32 = 5;
+
+trait OutBuf {
+    fn clear(&mut self);
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, s: &[u8]);
+}
+
+impl OutBuf for Vec<u8> {
+    fn clear(&mut self) {
+        self.clear();
+    }
+    fn push(&mut self, b: u8) {
+        self.push(b);
+    }
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        self.extend_from_slice(s);
+    }
+}
+
+struct LockedReply<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> LockedReply<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, len: 0 }
+    }
+    fn as_slice(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+    fn wipe(&mut self) {
+        zeroize_slice(&mut self.buf[..self.len]);
+        self.len = 0;
+    }
+}
+
+impl OutBuf for LockedReply<'_> {
+    fn clear(&mut self) {
+        self.wipe();
+    }
+    fn push(&mut self, b: u8) {
+        if self.len < self.buf.len() {
+            self.buf[self.len] = b;
+            self.len += 1;
+        }
+    }
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        let end = self.len.saturating_add(s.len());
+        if end <= self.buf.len() {
+            self.buf[self.len..end].copy_from_slice(s);
+            self.len = end;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
@@ -129,11 +184,11 @@ impl Custody {
         nonce
     }
 
-    fn seal_catalog_with_key(
+    fn seal_catalog_with_key<O: OutBuf>(
         &mut self,
         master_key: &[u8],
         body: &[u8],
-        out: &mut Vec<u8>,
+        out: &mut O,
     ) -> (Reply, bool) {
         if master_key.len() != 32 || body.len() < CATALOG_HEADER + 2 {
             out.push(b'E');
@@ -230,7 +285,7 @@ impl Custody {
         (Reply::Ok, false)
     }
 
-    fn open_catalog(&mut self, body: &[u8], out: &mut Vec<u8>) -> (Reply, bool) {
+    fn open_catalog<O: OutBuf>(&mut self, body: &[u8], out: &mut O) -> (Reply, bool) {
         if self.master.is_none()
             || !self.slots.is_empty()
             || body.len() < CATALOG_HEADER + 12 + 18
@@ -333,6 +388,10 @@ impl Custody {
     /// Process a single custody request. Writes reply bytes into `out`.
     /// Returns `(reply_kind, should_exit)`.
     pub fn handle(&mut self, req: &[u8], out: &mut Vec<u8>) -> (Reply, bool) {
+        self.handle_out(req, out)
+    }
+
+    fn handle_out<O: OutBuf>(&mut self, req: &[u8], out: &mut O) -> (Reply, bool) {
         out.clear();
         let Some((&cmd, body)) = req.split_first() else {
             out.push(b'E');
@@ -397,6 +456,27 @@ impl Custody {
                     return (Reply::Error, false);
                 };
                 if index != expected_index || expected_total.is_some_and(|t| t != total_size) {
+                    out.push(b'E');
+                    return (Reply::Error, false);
+                }
+                let expected_len = if total_size == 0 {
+                    if index != 0 {
+                        out.push(b'E');
+                        return (Reply::Error, false);
+                    }
+                    0
+                } else {
+                    let Some(offset) = index.checked_mul(CHUNK as u64) else {
+                        out.push(b'E');
+                        return (Reply::Error, false);
+                    };
+                    if offset >= total_size {
+                        out.push(b'E');
+                        return (Reply::Error, false);
+                    }
+                    (total_size - offset).min(CHUNK as u64) as usize
+                };
+                if plain.len() != expected_len {
                     out.push(b'E');
                     return (Reply::Error, false);
                 }
@@ -601,7 +681,7 @@ pub fn custody_main() -> Result<()> {
     host_security::lock_vault_custody()?;
     let mut custody = Custody::new()?;
     let mut req_buf = LockedBytes::new(MAX_CATALOG_BYTES + 128)?;
-    let mut reply = Vec::with_capacity(MAX_PACKET);
+    let mut reply_buf = LockedBytes::new(MAX_REPLY_BYTES)?;
     loop {
         let mut hdr = [0u8; 4];
         if !read_exact_fd0(&mut hdr)? {
@@ -611,17 +691,18 @@ pub fn custody_main() -> Result<()> {
         if len == 0 || len > req_buf.bytes().len() {
             custody.wipe();
             req_buf.wipe();
+            reply_buf.wipe();
             return Err("vault custody framing limit".into());
         }
         if !read_exact_fd0(&mut req_buf.bytes_mut()[..len])? {
             break;
         }
-        let (_, exit) = custody.handle(&req_buf.bytes()[..len], &mut reply);
+        let mut reply = LockedReply::new(reply_buf.bytes_mut());
+        let (_, exit) = custody.handle_out(&req_buf.bytes()[..len], &mut reply);
         zeroize_slice(&mut req_buf.bytes_mut()[..len]);
-        let rlen = (reply.len() as u32).to_be_bytes();
-        let write_res = write_all_fd0(&rlen).and_then(|()| write_all_fd0(&reply));
-        zeroize_slice(&mut reply);
-        reply.clear();
+        let rlen = (reply.as_slice().len() as u32).to_be_bytes();
+        let write_res = write_all_fd0(&rlen).and_then(|()| write_all_fd0(reply.as_slice()));
+        reply.wipe();
         write_res?;
         if exit {
             break;
@@ -629,6 +710,7 @@ pub fn custody_main() -> Result<()> {
     }
     custody.wipe();
     req_buf.wipe();
+    reply_buf.wipe();
     Ok(())
 }
 
@@ -813,6 +895,56 @@ mod tests {
         assert_eq!(c2.handle(b"L", &mut out), (Reply::Ok, true));
         assert!(c2.master.is_none());
         assert!(c2.slots.is_empty());
+    }
+
+    #[test]
+    fn custody_enforces_chunk_size_and_locked_reply_writer() {
+        let mut c = Custody::new().unwrap();
+        let mut backing = LockedBytes::new(MAX_REPLY_BYTES).unwrap();
+        let mut init = vec![b'I'];
+        init.extend_from_slice(&[0x55u8; 32]);
+        {
+            let mut reply = LockedReply::new(backing.bytes_mut());
+            assert_eq!(c.handle_out(&init, &mut reply), (Reply::Ok, false));
+            assert_eq!(reply.as_slice(), b"K");
+            reply.wipe();
+        }
+        let item_ref: [u8; 16] = {
+            let mut reply = LockedReply::new(backing.bytes_mut());
+            assert_eq!(c.handle_out(b"N", &mut reply), (Reply::Ok, false));
+            let r: [u8; 16] = reply.as_slice()[1..17].try_into().unwrap();
+            reply.wipe();
+            r
+        };
+        // Non-empty chunk for total_size=0 rejected; exact empty chunk 0 accepted; chunk 1 rejected.
+        let mut bad_zero = vec![b'E'];
+        bad_zero.extend_from_slice(&item_ref);
+        bad_zero.extend_from_slice(&0u64.to_be_bytes());
+        bad_zero.extend_from_slice(&0u64.to_be_bytes());
+        bad_zero.extend_from_slice(b"x");
+        {
+            let mut reply = LockedReply::new(backing.bytes_mut());
+            assert_eq!(c.handle_out(&bad_zero, &mut reply), (Reply::Error, false));
+            reply.wipe();
+        }
+        bad_zero.pop();
+        {
+            let mut reply = LockedReply::new(backing.bytes_mut());
+            assert_eq!(c.handle_out(&bad_zero, &mut reply), (Reply::Ok, false));
+            reply.wipe();
+        }
+        // Index 1 on total_size=0 must fail.
+        let mut extra = vec![b'E'];
+        extra.extend_from_slice(&item_ref);
+        extra.extend_from_slice(&1u64.to_be_bytes());
+        extra.extend_from_slice(&0u64.to_be_bytes());
+        {
+            let mut reply = LockedReply::new(backing.bytes_mut());
+            assert_eq!(c.handle_out(&extra, &mut reply), (Reply::Error, false));
+            reply.wipe();
+        }
+        // Backing locked memory is zeroed after reply.wipe().
+        assert!(backing.bytes()[..64].iter().all(|&b| b == 0));
     }
 
     fn run_fuzz_vault_custody(

@@ -248,6 +248,9 @@ impl GuiConsole {
         }
         Ok(self.waiting)
     }
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
 }
 fn validate_gui(p: u32) -> Result<()> {
     let k = p & 255;

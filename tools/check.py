@@ -38,6 +38,9 @@ def main(native: bool = False) -> None:
         (["__secure-worker-v1","wine"], 1, "Secure path refused"),
         (["__secure-worker-v1","wow"], 1, "Secure path refused"),
         (["__secure-vault-v1"], 1, ""),
+        (["__secure-gui-broker-v1"], 1, ""),
+        (["__secure-wine-broker-v1"], 1, ""),
+        (["__secure-wow-broker-v1"], 1, ""),
         (["secure-gui", "/tmp/untrusted"], 2, "Usage:"),
         (["secure-app", "/tmp/untrusted"], 2, "Usage:"),
         (["secure-file", "/tmp/untrusted"], 2, "Usage:"),
@@ -52,7 +55,7 @@ def main(native: bool = False) -> None:
         (["dev-unknown"], 2, "Unknown development command"),
     ]:
         result = subprocess.run([str(executable), *args], cwd=ROOT,
-                                capture_output=True, text=True, timeout=10)
+                                input="", capture_output=True, text=True, timeout=10)
         if result.returncode != code or expected not in result.stdout + result.stderr:
             raise RuntimeError(f"CLI regression: {args!r}: {result!r}")
     result = subprocess.run([str(executable), "doctor", "--json"], cwd=ROOT,
@@ -72,7 +75,7 @@ def main(native: bool = False) -> None:
                             '-Wconversion','-Wshadow','-Wformat=2','-fanalyzer','-c',
                             'guest/analysis/'+name,'-o','/dev/null'],cwd=ROOT,check=True)
         subprocess.run([sys.executable, "tools/check_native.py"], cwd=ROOT, check=True)
-    print("Validation passed: Python tests, Rust checks and 23 CLI refusal/schema/usage cases")
+    print("Validation passed: Python tests, Rust checks and 26 CLI refusal/schema/usage cases")
 
 
 if __name__ == "__main__":

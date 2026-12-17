@@ -87,7 +87,7 @@ impl Intake {
         if next == Stage::Profile
             && let Some(mut old) = self.packet.take()
         {
-            old.fill(0);
+            host_security::zeroize_slice(&mut old);
         }
         let mut bytes = self.packet.take().unwrap_or_default();
         bytes.resize(MAX + 1, 0);
@@ -183,7 +183,7 @@ impl Intake {
         if expected != data {
             return Err("guest transfer mismatch".into());
         }
-        expected.fill(0);
+        host_security::zeroize_slice(expected);
         self.verified = end;
         Ok(())
     }
@@ -239,8 +239,8 @@ impl Intake {
                         return Err("wine chunk failed".into());
                     }
                 }
-                msg.fill(0);
-                buf.fill(0);
+                host_security::zeroize_slice(&mut msg);
+                host_security::zeroize_slice(buf);
                 self.stage = Stage::Done;
                 return Ok(());
             }
@@ -254,7 +254,7 @@ impl Intake {
             {
                 return Err("app transfer failed".into());
             }
-            buf.fill(0);
+            host_security::zeroize_slice(buf);
             self.stage = Stage::Done;
         }
         Ok(())

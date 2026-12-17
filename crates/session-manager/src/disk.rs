@@ -121,7 +121,8 @@ impl Disk {
         // the guest is waiting for input, wake on the GUI socket instead.
         let mut fds = [
             status,
-            if self.console.waiting() {
+            if self.console.waiting() || self.gui.as_ref().is_some_and(display::GuiConsole::waiting)
+            {
                 0
             } else {
                 self.socket.as_raw_fd()
@@ -233,6 +234,12 @@ impl Disk {
         }
         if packet == b"P" && self.queried && !self.profiled {
             let sample = self.sample.as_mut().ok_or("unexpected profile request")?;
+            if self.gui.is_some()
+                && sample.data().len() > 196608
+                && self.code_cursor != sample.data().len()
+            {
+                return Err("incomplete GUI code transfer".into());
+            }
             self.socket
                 .send(sample.profile())
                 .map_err(|e| e.to_string())?;
@@ -260,6 +267,7 @@ impl Disk {
         if let [b'F', pixels @ ..] = &self.packet.bytes()[..len] {
             if let Some(g) = &mut self.gui {
                 g.frame(&self.socket, pixels)?;
+                self.packet.wipe();
                 return Ok(());
             }
             if self.sample.is_some() {

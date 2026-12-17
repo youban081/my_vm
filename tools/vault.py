@@ -597,17 +597,26 @@ class Vault:
                 if len(sealed) > INDEX_LIMIT:
                     raise ValueError('catalog quota')
                 temp = self.path / ('.new-' + secrets.token_hex(16))
-                with create_file(temp) as f:
-                    try:
-                        f.write(sealed)
-                        f.flush()
-                        os.fsync(f.fileno())
-                        os.replace(temp, self.path / INDEX)
-                        os.fsync(self.lock_fd)
-                    finally:
-                        temp.unlink(missing_ok=True)
-                # Only swap active master key in custody after atomic disk commit succeeds.
-                self.custody.commit_master(old_key, new_key)
+                replaced = False
+                try:
+                    with create_file(temp) as f:
+                        try:
+                            f.write(sealed)
+                            f.flush()
+                            os.fsync(f.fileno())
+                            os.replace(temp, self.path / INDEX)
+                            replaced = True
+                            os.fsync(self.lock_fd)
+                        finally:
+                            temp.unlink(missing_ok=True)
+                    # Only swap active master key in custody after atomic disk commit succeeds.
+                    self.custody.commit_master(old_key, new_key)
+                except BaseException:
+                    # If the on-disk catalog already switched to new_key/new_salt, fail closed
+                    # rather than leaving the vault open with stale in-memory salt/key state.
+                    if replaced:
+                        self.lock()
+                    raise
                 self.salt = new_salt
             finally:
                 _wipe(new_key)

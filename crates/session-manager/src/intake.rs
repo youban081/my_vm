@@ -45,7 +45,7 @@ pub struct Identity([u8; IDENTITY_PACKET]);
 
 impl Drop for Identity {
     fn drop(&mut self) {
-        self.0.fill(0);
+        security::zeroize_slice(&mut self.0);
     }
 }
 
@@ -116,7 +116,7 @@ impl Identity {
         let host_ids = host_machine_ids();
         let host_name = host_hostname();
         let packet = validate_identity_against(&raw, &host_ids, host_name.as_deref())?;
-        raw.fill(0);
+        security::zeroize_slice(&mut raw);
         Ok(Self(packet))
     }
 
@@ -200,8 +200,7 @@ fn kind(bytes: &[u8]) -> Result<u8> {
     Err("expected a Linux sh or x86-64 ELF input".into())
 }
 
-fn receive_packet(limit: usize) -> Result<(LockedBytes, usize)> {
-    let mut bytes = LockedBytes::new(limit)?;
+fn receive_into(dst: &mut [u8]) -> Result<usize> {
     let mut fd = libc::pollfd {
         fd: 0,
         events: libc::POLLIN,
@@ -211,19 +210,25 @@ fn receive_packet(limit: usize) -> Result<(LockedBytes, usize)> {
     if unsafe { libc::poll(&mut fd, 1, 2000) } != 1 {
         return Err("file input timeout".into());
     }
-    // SAFETY: the mapping is live. MSG_TRUNC returns the full record length.
+    // SAFETY: dst is live and writable for its exact length. MSG_TRUNC returns full record length.
     let n = unsafe {
         libc::recv(
             0,
-            bytes.bytes_mut().as_mut_ptr().cast(),
-            limit,
+            dst.as_mut_ptr().cast(),
+            dst.len(),
             libc::MSG_TRUNC | libc::MSG_DONTWAIT,
         )
     };
-    if !(1..=limit as isize).contains(&n) {
+    if !(1..=dst.len() as isize).contains(&n) {
         return Err("file input length".into());
     }
-    Ok((bytes, n as usize))
+    Ok(n as usize)
+}
+
+fn receive_packet(limit: usize) -> Result<(LockedBytes, usize)> {
+    let mut bytes = LockedBytes::new(limit)?;
+    let n = receive_into(bytes.bytes_mut())?;
+    Ok((bytes, n))
 }
 
 fn frame(bytes: &[u8], header: &[u8; 4], max: usize) -> Result<()> {
@@ -251,7 +256,7 @@ fn parse_app_profile(buf: &mut [u8], gui: bool) -> Result<(Identity, usize)> {
         return Err("app2 frame header".into());
     }
     let identity = Identity::from_raw(&buf[4..28])?;
-    buf[..24].fill(0);
+    security::zeroize_slice(&mut buf[..24]);
     let header = if gui { b"GUI1" } else { b"APP1" };
     buf[24..28].copy_from_slice(header);
     if gui {
@@ -297,11 +302,11 @@ impl Sample {
             };
             let mut pos = 0;
             while pos < n {
-                let (chunk, k) = receive_packet((n - pos).min(65536))?;
-                if k != (n - pos).min(65536) {
+                let want = (n - pos).min(65536);
+                let k = receive_into(&mut full.bytes_mut()[pos..pos + want])?;
+                if k != want {
                     return Err("GUI code truncated".into());
                 }
-                full.bytes_mut()[pos..pos + k].copy_from_slice(&chunk.bytes()[..k]);
                 pos += k;
             }
             bytes = full;
@@ -448,18 +453,26 @@ impl Sample {
                         return Err("wine receiver disconnected".into());
                     }
                 }
-            } else
-            // SAFETY: n was checked against the locked buffer. Only the launcher receives this packet.
-            if unsafe {
-                libc::send(
-                    0,
-                    self.bytes.bytes().as_ptr().cast(),
-                    n,
-                    libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-                )
-            } != n as isize
-            {
-                return Err("app launcher disconnected".into());
+            } else {
+                let mut fd = libc::pollfd {
+                    fd: 0,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: n was checked against the locked buffer. Only the launcher receives this packet.
+                if unsafe { libc::poll(&mut fd, 1, 1500) } != 1
+                    // SAFETY: bytes slice is live for at least n bytes on the verified launcher socket.
+                    || unsafe {
+                        libc::send(
+                            0,
+                            self.bytes.bytes().as_ptr().cast(),
+                            n,
+                            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+                        )
+                    } != n as isize
+                {
+                    return Err("app launcher disconnected".into());
+                }
             }
         }
         println!(
