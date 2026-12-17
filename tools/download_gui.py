@@ -13,7 +13,7 @@ import subprocess
 from gi.repository import GLib, Gtk
 
 from analysis import ROOT, VM, describe
-from download_gateway import decode_dlf1
+from download_gateway import verify_dlf1
 from download_url import MAX_DOWNLOAD_BYTES, validate_https_url, wipe_bytearray
 from i18n import tr
 from ui_theme import H, V, box, label
@@ -257,36 +257,42 @@ class DownloadDialog(Gtk.Window):
                 stderr_txt = self._proc.stderr.read(256).decode('ascii', errors='replace').strip()
             except OSError:
                 pass
-        envelope = bytes(self._out_buf)
+        envelope, self._out_buf = self._out_buf, bytearray()
         self._kill_proc()
         self.url_entry.set_sensitive(True)
         self.start_btn.set_sensitive(check_vpn_profile(self._profile_path))
         self.cancel_btn.set_sensitive(False)
         if rc != 0:
+            wipe_bytearray(envelope)
             self.status_label.set_text(tr('dl.err_failed', detail=stderr_txt or 'refused'))
             return False
         try:
             self.stage_dlf1(envelope)
         except ValueError:
             self.status_label.set_text(tr('dl.err_envelope'))
+        finally:
+            wipe_bytearray(envelope)
         return False
 
-    def stage_dlf1(self, envelope: bytes) -> None:
+    def stage_dlf1(self, envelope: bytes | bytearray) -> None:
         """Verify a DLF1 envelope and populate the file selection/review card."""
         self._clear_staged()
-        body, hex_digest = decode_dlf1(envelope)
-        self._staged_buf = bytearray(body)
+        hex_digest = verify_dlf1(envelope)
+        length = len(envelope) - 40
         self.status_label.set_text(tr('dl.status_done'))
         self.review_tunnel.set_text(tr('dl.tunnel_closed'))
-        self.review_size.set_text(tr('dl.review_size', bytes=len(body)))
+        self.review_size.set_text(tr('dl.review_size', bytes=length))
         self.review_hash.set_text(f'SHA-256   {hex_digest}')
         try:
-            info = describe(body)
+            if length > 65536:
+                raise ValueError('analysis limit')
+            self._staged_buf = bytearray(memoryview(envelope)[40:])
+            info = describe(self._staged_buf)
             self._staged_supported = True
             self.review_format.set_text(tr('dl.format_ok', fmt=info['type']))
             self.handoff_btn.set_sensitive(True)
         except ValueError:
-            self._staged_supported = False
+            self._clear_staged()
             self.review_format.set_text(tr('dl.format_unsupported'))
             self.handoff_btn.set_sensitive(False)
 

@@ -6,14 +6,16 @@ Supports:
    fixed Ubuntu metadata file; this gateway only opens TCP inside the WireGuard namespace
    and relays ciphertext (it holds no TLS key and sees no plaintext). The second boot cuts
    the VPN carrier mid-session. An independent AF_PACKET observer checks the namespace.
-2. General HTTPS URL download (`--fetch-url`, used by the GUI; TLS still ends in the
-   gateway's confined worker, see docs/guest-tls-plan.md): reads a single HTTPS URL from
-   stdin (never argv), fetches <= 64 KiB strictly through the isolated WireGuard
+2. General HTTPS URL download (`--fetch-url`, used by the GUI; TLS ends in the
+   download guest, see docs/guest-tls-plan.md): reads a single HTTPS URL from
+   stdin (never argv), fetches <= 1 MiB strictly through the isolated WireGuard
    namespace with independent packet observation, tears down the tunnel, and
    emits a DLF1 envelope (`DLF1` + u32 len + 32B SHA-256 + body) to `--out-fd`
    or stdout. Never writes downloaded content or URLs/IPs/keys to disk or logs.
 """
+from contextlib import ExitStack
 import ctypes
+import mmap
 # ssl encodes server_hostname with the idna codec. Load it now: after Landlock the
 # TLS worker cannot open module files, and a lazy import fails with LookupError.
 import encodings.idna  # noqa: F401
@@ -94,7 +96,7 @@ def encode_dlf1(body: bytes | bytearray) -> bytes:
     return b'DLF1' + struct.pack('<I', len(body)) + digest + bytes(body)
 
 
-def decode_dlf1(packet: bytes) -> tuple[bytes, str]:
+def verify_dlf1(packet: bytes | bytearray | mmap.mmap) -> str:
     """Verify and unpack a DLF1 envelope, returning (body, hex_sha256)."""
     if len(packet) < 41 or packet[:4] != b'DLF1':
         raise ValueError('invalid_dlf1_header')
@@ -102,11 +104,35 @@ def decode_dlf1(packet: bytes) -> tuple[bytes, str]:
     if not (1 <= length <= MAX_DOWNLOAD_BYTES) or len(packet) != 40 + length:
         raise ValueError('invalid_dlf1_length')
     expected = packet[8:40]
-    body = packet[40:]
-    actual = hashlib.sha256(body).digest()
+    with memoryview(packet)[40:] as body:
+        actual = hashlib.sha256(body).digest()
     if actual != expected:
         raise ValueError('dlf1_digest_mismatch')
-    return body, actual.hex()
+    return actual.hex()
+
+
+def decode_dlf1(packet: bytes) -> tuple[bytes, str]:
+    digest = verify_dlf1(packet)
+    return packet[40:], digest
+
+
+def _receive_staged(left, total, stack):
+    """One locked anonymous copy until the namespace confirms tunnel shutdown."""
+    require(stack is not None and 41 <= total <= MAX_DOWNLOAD_BYTES + 40)
+    buf = stack.enter_context(mmap.mmap(-1, total, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS))
+    ptr = ctypes.c_void_p(ctypes.addressof(ctypes.c_char.from_buffer(buf)))
+    require(ctypes.CDLL(None).mlock(ptr, ctypes.c_size_t(total)) == 0)
+    stack.callback(ctypes.memset, ptr, 0, total)
+    buf.madvise(mmap.MADV_DONTDUMP)
+    offset = 0
+    while offset < total:
+        size = 40 if offset == 0 else min(65536, total - offset)
+        with memoryview(buf)[offset:offset+size] as dst:
+            n, _, flags, _ = left.recvmsg_into([dst])
+        require(n == size and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+        offset += n
+    verify_dlf1(buf)
+    return buf
 
 
 def _send_framed(sock: socket.socket, payload: bytes | bytearray) -> None:
@@ -203,7 +229,7 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
     outer.connect(addr)
     # Only a connected encrypted UDP carrier crosses the namespace boundary.
     control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    with outer, control, child:
+    with outer, control, child, ExitStack() as buffers:
         stage = 'namespace'
         with subprocess.Popen(
             [
@@ -266,7 +292,7 @@ def launch(profile, host, port, expected, mode='probe', url_parts=None,
                     require(_recv_framed(control, 16) == b'ready')
                     stage = 'url transfer'
                     host_name, path = url_parts
-                    stats = probe(control, False, host_name, path, url_mode=True)
+                    stats = probe(control, False, host_name, path, url_mode=True, buffers=buffers)
                     envelope = stats.pop('envelope')
                     # The envelope leaves only after the namespace confirms tunnel removal.
                     stage = 'url tunnel teardown'
@@ -350,7 +376,7 @@ class _MarkerScan:
         self.tail = window[-self.keep:]
 
 
-def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
+def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS, buffers=None):
     """Move ciphertext between the session manager (seqpacket) and the namespace TCP socket.
 
     The host never holds a TLS key or plaintext: it answers 'U' (upstream) with K/E and 'D'
@@ -363,7 +389,7 @@ def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
     eof = False
     cut = None  # None: not cut, False: waiting for the namespace, True: confirmed
     deadline = time.monotonic() + GUEST_DEADLINE
-    while vm.poll() is None:
+    while vm.poll() is None or left in select.select([left], [], [], 0)[0]:
         require(time.monotonic() < deadline)
         watch = [left] + ([control] if cut is False else [])
         ready, _, _ = select.select(watch, [], [], 0.5)
@@ -373,7 +399,7 @@ def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
         if left not in ready:
             continue
         try:
-            msg = left.recv(40 + MAX_DOWNLOAD_BYTES + 1)
+            msg = left.recv(65538)
         except OSError:
             break
         if not msg:
@@ -381,19 +407,7 @@ def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
         kind = msg[:1]
         if msg[:4] == b'WOUT' and len(msg) == 8:
             total = struct.unpack('<I', msg[4:8])[0]
-            require(41 <= total <= 40 + MAX_DOWNLOAD_BYTES)
-            env = bytearray()
-            while len(env) < total:
-                part = left.recv(min(65536, total - len(env)) + 1)
-                require(0 < len(part) <= total - len(env))
-                env.extend(part)
-            stats['envelope'] = bytes(env)
-            wipe_bytearray(env)
-            break
-        if msg[:4] == b'DLF1':
-            # URL mode: the session manager releases the envelope after disposal, while the
-            # VM launcher is still exiting. Nothing follows it.
-            stats['envelope'] = msg
+            stats['envelope'] = _receive_staged(left, total, buffers)
             break
         if kind == b'U' and 1 < len(msg) <= 1 + 65536:
             data = msg[1:]
@@ -438,7 +452,7 @@ def _relay_tls(left, tcp, control, interrupt, vm, up_markers=UP_MARKERS):
     return stats
 
 
-def probe(control, interrupt, target_host=HOST, target_path=PATH, url_mode=False):
+def probe(control, interrupt, target_host=HOST, target_path=PATH, url_mode=False, buffers=None):
     """One download VM session. Probe mode checks the fixed 98-byte file; URL mode returns
     the session manager's DLF1 envelope (body hash computed in the manager)."""
     global stage
@@ -485,7 +499,7 @@ def probe(control, interrupt, target_host=HOST, target_path=PATH, url_mode=False
                 left.send(b'T' + target)
                 del seed, target
                 stage = base + ' (ciphertext relay)'
-                stats = _relay_tls(left, tcp, control, interrupt, vm, up_markers)
+                stats = _relay_tls(left, tcp, control, interrupt, vm, up_markers, buffers)
             out, err = vm.communicate(timeout=15)
             # Fixed counters and the VM's own fixed status words only; no remote data.
             failure = re.search(rb'(A4 ERROR \d+ \d+|SESSION [a-z]+:|error: [ -~]{1,80})', out + err)
@@ -512,10 +526,7 @@ def probe(control, interrupt, target_host=HOST, target_path=PATH, url_mode=False
             if url_mode:
                 # Written by the session manager only after disposal was confirmed.
                 stage = base + ' (download envelope)'
-                envelope = stats.pop('envelope', None) or left.recv(40 + MAX_DOWNLOAD_BYTES + 1)
-                body, _digest = decode_dlf1(envelope)
-                require(0 < len(body) <= MAX_DOWNLOAD_BYTES)
-                stats['envelope'] = envelope
+                require('envelope' in stats)
                 return stats
             events = next(l for l in err.splitlines() if l.startswith(b'A4_VALID ')).split()[1:]
             require(len(events) == 36 and events[9] == b'0')

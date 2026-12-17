@@ -146,7 +146,7 @@ pub struct Sample {
     wine: bool,
     wow: bool,
     download_chunked: bool,
-    download_url: bool,
+    url: Option<UrlResult>,
     progress: Option<(usize, usize)>,
     /// Largest guest stdout body accepted (8 KiB; 1 MiB for a user URL download).
     output_max: usize,
@@ -365,11 +365,82 @@ fn checked_body(frame: &[u8], max_body: usize) -> Result<usize> {
     Ok(n - TRAILER)
 }
 
-// Reuse the locked input buffer. No filename, profile records or guest hash
-// cross this boundary. The analysis image's stdout transport caps bodies at 8 KiB;
-// the download image's init allows 64 KiB.
-// The fixed mock download must be a runnable sample; a user URL body may be any bytes
-// (the review UI only offers handoff for supported formats).
+#[derive(Default)]
+struct UrlResult {
+    staging: Option<session_store::download::Staging>,
+    trailer: [u8; TRAILER],
+}
+
+impl UrlResult {
+    // WOUT validation has already checked the absolute cursor and exact chunk size.
+    // The guest's digest can straddle two datagrams; never stage it as body data.
+    fn accept(&mut self, root: &Path, total: usize, pos: usize, part: &[u8]) -> Result<()> {
+        if !(41..=URL_BODY_MAX + 40).contains(&total) {
+            return Err("invalid URL result size".into());
+        }
+        let end = pos + part.len();
+        let body_end = total - TRAILER;
+        let start = if pos == 0 {
+            if part.get(..4) != Some(b"OUT1")
+                || part.get(4..8) != Some(&((total - 8) as u32).to_le_bytes())
+            {
+                return Err("invalid URL result header".into());
+            }
+            self.staging = Some(session_store::download::Staging::new(root, body_end - 8)?);
+            8
+        } else {
+            0
+        };
+        let store = self.staging.as_mut().ok_or("missing URL storage")?;
+        let split = part.len().min(body_end.saturating_sub(pos));
+        if split > start {
+            store.append(&part[start..split])?;
+        }
+        if end > body_end {
+            self.trailer[pos.saturating_sub(body_end)..end - body_end]
+                .copy_from_slice(&part[split..]);
+        }
+        if end == total {
+            store.confirm(&self.trailer)?;
+        }
+        Ok(())
+    }
+
+    fn confirmed(&self) -> Result<(usize, [u8; 32])> {
+        self.staging
+            .as_ref()
+            .ok_or("missing URL storage")?
+            .confirmed()
+    }
+
+    fn release(self, mut send: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let (length, digest) = self.confirmed()?;
+        let mut prefix = *b"WOUT0000";
+        prefix[4..].copy_from_slice(&((length + 40) as u32).to_le_bytes());
+        let mut header = [0; 40];
+        header[..4].copy_from_slice(b"DLF1");
+        header[4..8].copy_from_slice(&(length as u32).to_le_bytes());
+        header[8..].copy_from_slice(&digest);
+        send(&prefix)?;
+        send(&header)?;
+        self.staging.ok_or("missing URL storage")?.replay(send)
+    }
+}
+
+fn send_chunk(part: &[u8]) -> Result<()> {
+    let mut fd = libc::pollfd {
+        fd: 0,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: a single live descriptor on the local launcher socket.
+    if unsafe { libc::poll(&mut fd, 1, 1500) } != 1 {
+        return Err("result receiver unavailable".into());
+    }
+    gateway_send(part)
+}
+
+// Only the small fixed offline fixture uses an in-place envelope.
 fn seal_download(buf: &mut [u8], received: usize, max: usize, runnable: bool) -> Result<usize> {
     let frame = buf.get(..received).ok_or("download bounds")?;
     frame_limit(frame, b"OUT1", max, 0)?;
@@ -480,7 +551,7 @@ impl Sample {
                 wine,
                 wow,
                 download_chunked: false,
-                download_url: false,
+                url: None,
                 progress: None,
                 output_max: 8192,
             },
@@ -521,6 +592,15 @@ impl Sample {
         {
             return Err("invalid wine chunk".into());
         }
+        if let Some(url) = &mut self.url {
+            url.accept(Path::new(ROOT), total, pos, &data[12..])?;
+            let end = pos + data.len() - 12;
+            self.progress = Some((total, end));
+            if end == total {
+                self.returned = Some(total);
+            }
+            return Ok(());
+        }
         if pos == 0 {
             self.bytes.wipe();
         }
@@ -547,7 +627,7 @@ impl Sample {
         Ok(())
     }
     pub fn result(&mut self, data: &[u8]) -> Result<()> {
-        if self.wine || self.profile.is_none() || self.returned.is_some() {
+        if self.wine || self.download_chunked || self.profile.is_none() || self.returned.is_some() {
             return Err("unexpected app reply".into());
         }
         if !self.gui && data.len() > 8 + self.output_max + 32768 {
@@ -579,12 +659,8 @@ impl Sample {
         }
         sample.download_chunked = vpn;
         if mode == "fetch-url" {
-            // Room for the 1 MiB body frame plus the DLF1 digest that later replaces it.
-            let mut big = LockedBytes::new(40 + URL_BODY_MAX + TRAILER)?;
-            big.bytes_mut()[..sample.length].copy_from_slice(sample.data());
-            sample.bytes = SampleBuf::Locked(big);
             sample.output_max = URL_BODY_MAX + TRAILER;
-            sample.download_url = true;
+            sample.url = Some(UrlResult::default());
         }
         let mut empty = LockedBytes::new(8)?;
         empty.bytes_mut().copy_from_slice(b"APP1\0\0\0\0");
@@ -615,50 +691,38 @@ impl Sample {
         self.send_result()
     }
 
-    /// User URL download: a body of up to 64 KiB from the in-guest TLS client.
     pub fn check_url_download(&self) -> Result<()> {
-        let n = self.returned.ok_or("missing download")?;
-        checked_body(&self.bytes.bytes()[..n], URL_BODY_MAX)?;
+        let (length, _) = self.url.as_ref().ok_or("missing URL result")?.confirmed()?;
+        if self.returned != Some(length + 40) {
+            return Err("URL length mismatch".into());
+        }
         self.check_cancel()
     }
 
+    // Called only after worker + netsim retirement and successful overlay disposal.
     pub fn release_url_download(mut self) -> Result<()> {
         self.check_url_download()?;
-        let received = self.returned.take().ok_or("missing download")?;
-        // Drop the verified trailer: the envelope carries the body and its digest.
-        let len = checked_body(&self.bytes.bytes()[..received], URL_BODY_MAX)?;
-        let buf = self.bytes.bytes_mut();
-        buf[4..8].copy_from_slice(&(len as u32).to_le_bytes());
-        buf[8 + len..received].fill(0);
-        let received = 8 + len;
-        self.returned = Some(seal_download(
-            self.bytes.bytes_mut(),
-            received,
-            URL_BODY_MAX,
-            false,
-        )?);
-        self.send_result()
+        self.url
+            .take()
+            .ok_or("missing URL result")?
+            .release(|part| {
+                self.check_cancel()?;
+                send_chunk(part)
+            })
     }
 
     pub fn send_result(&self) -> Result<()> {
         if self.profile.is_some() {
             let n = self.returned.ok_or("missing app reply")?;
-            if self.wine || self.download_url {
+            if self.url.is_some() {
+                return Err("URL requires separate release".into());
+            }
+            if self.wine {
                 let mut h = *b"WOUT0000";
                 h[4..].copy_from_slice(&(n as u32).to_le_bytes());
-                let mut fd = libc::pollfd {
-                    fd: 0,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                for part in std::iter::once(&h[..]).chain(self.bytes.bytes()[..n].chunks(65536)) {
-                    // SAFETY: a single live descriptor, bounded immutable chunk.
-                    if unsafe{libc::poll(&mut fd,1,1500)}!=1
-                        // SAFETY: part is valid throughout the call.
-                        || unsafe{libc::send(0,part.as_ptr().cast(),part.len(),libc::MSG_NOSIGNAL|libc::MSG_DONTWAIT)}!=part.len() as isize
-                    {
-                        return Err("wine receiver disconnected".into());
-                    }
+                send_chunk(&h)?;
+                for part in self.bytes.bytes()[..n].chunks(65536) {
+                    send_chunk(part)?;
                 }
             } else {
                 let mut fd = libc::pollfd {
@@ -766,6 +830,52 @@ mod tests {
 
     use super::*;
     #[test]
+    fn encrypted_url_boundary_and_failure_cases() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(security::random_id().unwrap());
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        for n in [1usize, 65496, 65497, 65521, 65528, 65529, URL_BODY_MAX] {
+            let mut frame = b"OUT1".to_vec();
+            frame.extend_from_slice(&((n + 32) as u32).to_le_bytes());
+            frame.resize(n + 8, 42);
+            let digest = Sha256::digest(&frame[8..]);
+            frame.extend_from_slice(&digest);
+            let mut stream = UrlResult::default();
+            for (i, part) in frame.chunks(65536).enumerate() {
+                assert!(stream.confirmed().is_err());
+                stream.accept(&dir, frame.len(), i * 65536, part).unwrap();
+            }
+            let mut packets = Vec::new();
+            stream
+                .release(|p| {
+                    packets.push(p.to_vec());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(&packets[0][..4], b"WOUT");
+            assert_eq!(&packets[0][4..], &((n + 40) as u32).to_le_bytes());
+            assert_eq!(&packets[1][..4], b"DLF1");
+            assert_eq!(&packets[1][4..8], &(n as u32).to_le_bytes());
+            assert_eq!(&packets[1][8..], &digest[..]);
+            assert_eq!(packets[2..].concat(), frame[8..8 + n]);
+        }
+        let mut bad = UrlResult::default();
+        let mut frame = [0u8; 41];
+        frame[..8].copy_from_slice(b"OUT1\x21\0\0\0");
+        assert!(bad.accept(&dir, 41, 0, &frame).is_err());
+        assert!(bad.release(|_| panic!()).is_err());
+        frame[4] = 0;
+        assert!(UrlResult::default().accept(&dir, 41, 0, &frame).is_err());
+        frame[4..8].copy_from_slice(&65532u32.to_le_bytes());
+        let mut partial = UrlResult::default();
+        let mut first = vec![0u8; 65536];
+        first[..8].copy_from_slice(&frame[..8]);
+        partial.accept(&dir, 65540, 0, &first).unwrap();
+        assert!(partial.release(|_| panic!()).is_err());
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn wine_bounds_and_separation() {
         let mut input = vec![0u8; 264];
         input[..4].copy_from_slice(b"WIN1");
@@ -814,7 +924,7 @@ mod tests {
             wine: true,
             wow: false,
             download_chunked: false,
-            download_url: false,
+            url: None,
             progress: None,
             output_max: 8192,
         };

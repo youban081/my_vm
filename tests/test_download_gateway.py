@@ -1,4 +1,5 @@
 """Unit and deterministic mid-transfer / packet-observer tests for VPN download."""
+from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -13,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from download_gateway import decode_dlf1, encode_dlf1  # noqa: E402
+from download_gateway import _receive_staged, decode_dlf1, encode_dlf1  # noqa: E402
 from download_url import (  # noqa: E402
     MAX_DOWNLOAD_BYTES,
     is_public_ipv4,
@@ -128,6 +129,26 @@ class UrlValidationTests(unittest.TestCase):
 
 
 class Dlf1EnvelopeTests(unittest.TestCase):
+    def test_locked_handoff_framing_and_cleanup(self):
+        body = b'x' * 65537
+        packet = encode_dlf1(body)
+        parts = (packet[:40], body[:-1], body[-1:])
+        for case in (parts, parts[:2], (*parts[:2], b'xx'), (*parts[:2], b'y'),
+                     (parts[0], body[:10]), (parts[0] + b'x',)):
+            a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with a, b, ExitStack() as stack:
+                for part in case:
+                    a.sendall(part)
+                a.shutdown(socket.SHUT_WR)
+                if case == parts:
+                    buf = _receive_staged(b, len(packet), stack)
+                    self.assertEqual(buf[:], packet)
+                    stack.close()
+                    self.assertTrue(buf.closed)
+                else:
+                    with self.assertRaises(ValueError):
+                        _receive_staged(b, len(packet), stack)
+
     def test_roundtrip_and_tamper_rejection(self):
         payload = b'#!/bin/sh\nexit 23\n'
         env = encode_dlf1(payload)
@@ -135,7 +156,7 @@ class Dlf1EnvelopeTests(unittest.TestCase):
         self.assertEqual(body, payload)
         self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
 
-        # Max 64 KiB boundary
+        # Maximum URL body boundary
         big = b'A' * MAX_DOWNLOAD_BYTES
         body_big, _ = decode_dlf1(encode_dlf1(big))
         self.assertEqual(len(body_big), MAX_DOWNLOAD_BYTES)

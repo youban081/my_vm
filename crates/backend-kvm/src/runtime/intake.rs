@@ -9,6 +9,7 @@ const WINE_SAMPLE_MAX: usize = 7_340_040;
 const WOW_SAMPLE_MAX: usize = 100_663_304;
 const WINE_RESULT_MAX: usize = 5_251_080;
 const WOW_RESULT_MAX: usize = 67_117_064;
+const CHUNK: usize = 65536;
 const DOWNLOAD_RESULT_MAX: usize = 8 + 1_048_576 + 32;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,16 +205,63 @@ impl Intake {
         self.stage = Stage::Result;
         self.result_len = Some(n);
         self.cursor = 0;
-        self.packet
-            .as_mut()
-            .ok_or("missing profile")?
-            .resize(n.next_multiple_of(4), 0);
+        self.packet.as_mut().ok_or("missing profile")?.resize(
+            if self.mode == Mode::Download {
+                12 + n.min(CHUNK)
+            } else {
+                n.next_multiple_of(4)
+            },
+            0,
+        );
+        Ok(())
+    }
+
+    // Reuse the profile allocation. A guest I/O write can cross a WOUT boundary
+    // and the final word can contain up to three padding bytes.
+    fn stream_download(
+        &mut self,
+        data: &[u8],
+        length: usize,
+        mut send: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let end = self.cursor + data.len();
+        if end > length.next_multiple_of(4) {
+            return Err("oversize download result".into());
+        }
+        let buf = self.packet.as_mut().ok_or("missing result buffer")?;
+        let mut input = &data[..data.len().min(length - self.cursor)];
+        while !input.is_empty() {
+            let used = self.cursor % CHUNK;
+            let n = input.len().min(CHUNK - used);
+            buf[12 + used..12 + used + n].copy_from_slice(&input[..n]);
+            self.cursor += n;
+            input = &input[n..];
+            if self.cursor == length || used + n == CHUNK {
+                let offset = self.cursor - used - n;
+                if offset == 0 && &buf[12..16] != b"OUT1" {
+                    return Err("download result header".into());
+                }
+                buf[..4].copy_from_slice(b"WOUT");
+                buf[4..8].copy_from_slice(&(length as u32).to_le_bytes());
+                buf[8..12].copy_from_slice(&(offset as u32).to_le_bytes());
+                let packet = &mut buf[..12 + used + n];
+                let result = send(packet);
+                host_security::zeroize_slice(packet);
+                result?;
+            }
+        }
+        if self.cursor == length {
+            self.stage = Stage::Done;
+        }
         Ok(())
     }
 
     fn append_result(&mut self, data: &[u8], length: usize) -> Result<()> {
         if self.stage != Stage::Result {
             return Err("unexpected app result payload".into());
+        }
+        if self.mode == Mode::Download {
+            return self.stream_download(data, length, send_result_chunk);
         }
         let end = self.cursor + data.len();
         let buf = self.packet.as_mut().ok_or("missing result buffer")?;
@@ -233,14 +281,7 @@ impl Intake {
                     msg[8..12].copy_from_slice(&((i * 65536) as u32).to_le_bytes());
                     msg[12..12 + chunk.len()].copy_from_slice(chunk);
                     let n = 12 + chunk.len();
-                    let mut ack = [0u8; 2];
-                    // SAFETY: fixed endpoint and bounded initialized packet, two writable ack bytes.
-                    if unsafe {libc::write(0,msg.as_ptr().cast(),n)}!=n as isize
-                        // SAFETY: ack has capacity two.
-                        ||unsafe{libc::read(0,ack.as_mut_ptr().cast(),2)}!=1 || ack[0]!=b'K'
-                    {
-                        return Err("wine chunk failed".into());
-                    }
+                    send_result_chunk(&msg[..n])?;
                 }
                 host_security::zeroize_slice(&mut msg);
                 host_security::zeroize_slice(buf);
@@ -278,9 +319,51 @@ impl Intake {
     }
 }
 
+fn send_result_chunk(msg: &[u8]) -> Result<()> {
+    let mut ack = [0u8; 2];
+    // SAFETY: fixed connected endpoint, live bounded input and writable two-byte ack.
+    if unsafe { libc::write(0,msg.as_ptr().cast(),msg.len()) } != msg.len() as isize
+        // SAFETY: the acknowledgement buffer is live for two bytes.
+        || unsafe { libc::read(0,ack.as_mut_ptr().cast(),2) } != 1 || ack[0]!=b'K'
+    {
+        return Err("result chunk failed".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_words_cross_chunk_boundary_without_forwarding_padding() {
+        for length in [41usize, CHUNK - 1, CHUNK, CHUNK + 1, DOWNLOAD_RESULT_MAX] {
+            let mut s = Intake::new(Mode::Download);
+            s.stage = Stage::Profile;
+            s.packet = Some(vec![0; 8]);
+            s.verified = 8;
+            s.begin_result(&(length as u32).to_le_bytes()).unwrap();
+            assert!(s.packet.as_ref().unwrap().len() <= 12 + CHUNK);
+            let mut data = vec![17; length.next_multiple_of(4)];
+            data[..4].copy_from_slice(b"OUT1");
+            data[length..].fill(255);
+            let mut sent = 0usize;
+            for word in data.chunks(4000) {
+                s.stream_download(word, length, |msg| {
+                    assert_eq!(&msg[..4], b"WOUT");
+                    assert_eq!(&msg[4..8], &(length as u32).to_le_bytes());
+                    assert_eq!(&msg[8..12], &(sent as u32).to_le_bytes());
+                    let end = (sent + CHUNK).min(length);
+                    assert_eq!(&msg[12..], &data[sent..end]);
+                    sent = end;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert_eq!(sent, length);
+            assert!(s.complete());
+        }
+    }
 
     #[test]
     fn identity_must_precede_sample_and_complete_requires_echo() {

@@ -18,7 +18,7 @@ static char wine_target[225]="C:\\VM-Input.exe";
 #define STATE_MAX 32768U
 #define APP_FILES 8U
 #endif
-#ifndef OUTPUT_MAX // the download image (tools/prepare_download_image.py) passes 65568U
+#ifndef OUTPUT_MAX // the download image (tools/prepare_download_image.py) passes 1048608U
 #define OUTPUT_MAX 8192U
 #endif
 
@@ -69,7 +69,7 @@ static int stream_file(const char *path) {
     require(fd>=3 && unlink(path)==0);
     return fd;
 }
-
+#include "download-output.h"
 static void write_all(int fd, const unsigned char *data, unsigned len) {
     unsigned done=0;
     while(done<len) {
@@ -110,7 +110,7 @@ static void restore_app(unsigned char *buf, unsigned n, int *input, int *output
     unsigned len=word(buf+4);
     require(len<=4096 && n>=8+len && n-8-len<=STATE_MAX);
     *input=stream_file("/input");
-    *output=stream_file("/output");
+    *output=output_stream();
     require(write(*input,buf+8,len)==(ssize_t)len && lseek(*input,0,SEEK_SET)==0);
 #ifdef WINE
     require(n==8+len && len<=221 && state_len<=STATE_MAX);

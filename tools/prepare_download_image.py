@@ -1,7 +1,7 @@
 """G5: download VM image = verified analysis initramfs + in-guest TLS client + CA bundle.
 
 The offline analysis image is not changed. This reads analysis.cpio.xz, checks it against the
-pinned hash, replaces only /init with the same source built with a 64 KiB + 32 B output limit (the
+pinned hash, replaces only /init with the same source built with a 1 MiB + 32 B output limit (the
 result channel must carry a whole download body), adds the client and CA bundle, and writes a
 new deterministic download.cpio.xz plus crates/backend-kvm/src/download_hash.rs.
 

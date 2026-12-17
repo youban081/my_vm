@@ -11,6 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, Per
 use std::path::{Path, PathBuf};
 
 pub const BLOCK_SIZE: usize = 4096;
+pub mod download;
 mod ext2;
 pub mod vault_custody;
 pub const BASE_BLOCKS: usize = 64;

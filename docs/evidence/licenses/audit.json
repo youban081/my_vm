@@ -81,8 +81,8 @@
     {
       "name": "download.cpio.xz",
       "relpath": "guest/minimal-linux/artifacts/download.cpio.xz",
-      "bytes": 1259640,
-      "sha256": "d1871f9b0a60812e4decca48a2113b9f2610db77de0e4ccad4e1fd1563f50ecf",
+      "bytes": 1259648,
+      "sha256": "d5aacbcdcdff1cee74aba7a1eaa57a5ed60e3f81d01f490a4dcc67e2af8f15ec",
       "matches_manifest": true
     },
     {
@@ -95,8 +95,8 @@
     {
       "name": "vmctl",
       "relpath": "target/release/vmctl",
-      "bytes": 750792,
-      "sha256": "b108e3122288d4100f59c4ce39ef2bf2dff21c546ab9625eddceb9f5f024a2b9",
+      "bytes": 759960,
+      "sha256": "f73f03113b1308de7a74e5d15d127de3035751af1ebc326dbf1ea7ec3aace15c",
       "matches_manifest": true
     }
   ],

@@ -371,7 +371,7 @@ static void run_sample(int devices, int lower, int upper, unsigned size) {
 #ifdef GUI
 131072
 #else
-96*1024
+OUTPUT_MAX > 96U*1024 ? OUTPUT_MAX : 96U*1024
 #endif
 );
         limit_sample(RLIMIT_CORE, 0);
